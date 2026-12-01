@@ -21,6 +21,9 @@ const HYPHEN_PENALTY: f32 = 50.0;
 const DOUBLE_HYPHEN_DEMERITS: f32 = 10_000.0;
 const FINAL_HYPHEN_DEMERITS: f32 = 5_000.0;
 const INFEASIBLE: f32 = 1e9;
+/// No line is tried with more pieces than this (zero-width pieces would otherwise let the
+/// search walk back over the whole paragraph for every piece).
+const MAX_PIECES_PER_LINE: usize = 512;
 
 /// One unbreakable piece of a line (a word, or part of one between hyphenation points).
 #[derive(Clone, Debug)]
@@ -54,9 +57,11 @@ fn dictionary() -> Option<&'static hyphenation::Standard> {
 /// Where a word may be split, as character offsets into it, with whether a hyphen is needed.
 pub fn split_points(word: &str) -> Vec<(usize, bool)> {
     let chars: Vec<char> = word.chars().collect();
-    // after soft hyphens the author typed
-    let shy: Vec<(usize, bool)> =
-        (1..chars.len().saturating_sub(1)).filter(|i| chars[*i] == '\u{ad}').map(|i| (i + 1, true)).collect();
+    // after soft hyphens the author typed (once after a run of them)
+    let shy: Vec<(usize, bool)> = (1..chars.len().saturating_sub(1))
+        .filter(|i| chars[*i] == '\u{ad}' && chars[*i + 1] != '\u{ad}')
+        .map(|i| (i + 1, true))
+        .collect();
     if !shy.is_empty() {
         return shy;
     }
@@ -167,7 +172,7 @@ pub fn optimal_breaks(pieces: &[Piece], space: f32, widths: &dyn Fn(usize) -> f3
             }
             // stop once even the tightest setting can't fit the widest line
             let tight = natural - glue as f32 * space * (1.0 - GAP_MIN);
-            if tight > widths(0).max(widths(8)) + 1.0 {
+            if tight > widths(0).max(widths(8)) + 1.0 || j - iu + 1 >= MAX_PIECES_PER_LINE {
                 break;
             }
             i -= 1;
@@ -197,6 +202,8 @@ mod tests {
         assert!(split_points("well-known").iter().any(|x| !x.1));
         assert!(split_points("I").is_empty());
         assert_eq!(split_points("ab\u{ad}cd"), vec![(3, true)]);
+        // a run of soft hyphens is one break point
+        assert_eq!(split_points(&format!("ab{}cd", "\u{ad}".repeat(1000))), vec![(1002, true)]);
     }
     #[test]
     fn breaks_evenly() {

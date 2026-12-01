@@ -2,7 +2,12 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -22,9 +27,14 @@ jobs:
       - name: Validate EPUB exports with epubcheck
         env:
           BOOKBINDER_DATA_DIR: ${{ runner.temp }}/bookbinder
-          BOOKBINDER_DEV_TOKEN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq epubcheck
+          BOOKBINDER_DEV_TOKEN=$(openssl rand -hex 16)
+          export BOOKBINDER_DEV_TOKEN
+          # epubcheck from the official release (runner's preinstalled Java), pinned by SHA-256
+          curl -sfL -o "$RUNNER_TEMP/epubcheck.zip" https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
+          echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $RUNNER_TEMP/epubcheck.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP"
+          epubcheck() { java -jar "$RUNNER_TEMP/epubcheck-5.4.0/epubcheck.jar" "$@"; }
           cargo build --manifest-path core/Cargo.toml --example devserver
           ./target/debug/examples/devserver &
           until curl -s -o /dev/null 127.0.0.1:1421; do sleep 1; done

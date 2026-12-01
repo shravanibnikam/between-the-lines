@@ -11,6 +11,7 @@
 //! anywhere in the section defines it.
 
 use crate::model::HAlign;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
@@ -98,7 +99,7 @@ pub fn parse_section(text: &str, smart: bool) -> Parsed {
             table.push(line);
         } else {
             if !table.is_empty() {
-                blocks.push(parse_table(&std::mem::take(&mut table), smart));
+                blocks.extend(parse_table(&std::mem::take(&mut table), smart));
             }
             lines.push_str(line);
             lines.push('\n');
@@ -107,10 +108,14 @@ pub fn parse_section(text: &str, smart: bool) -> Parsed {
     if table.is_empty() {
         blocks.extend(parse_blocks(&lines, smart));
     } else {
-        blocks.push(parse_table(&table, smart));
+        blocks.extend(parse_table(&table, smart));
     }
-    let defined: Vec<&str> = defs.iter().map(|d| d.0.as_str()).collect();
-    let (mut order, mut missing) = (Vec::new(), Vec::new());
+    // a label's first definition wins
+    let mut text_of: HashMap<&str, &str> = HashMap::new();
+    for d in &defs {
+        text_of.entry(d.0.as_str()).or_insert(d.1);
+    }
+    let (mut order, mut missing) = (HashMap::new(), Vec::new());
     for b in blocks.iter_mut() {
         let cells: Vec<&mut Vec<Span>> = match b {
             Block::Para(s) | Block::Quote(s) => vec![s],
@@ -118,15 +123,18 @@ pub fn parse_section(text: &str, smart: bool) -> Parsed {
             _ => Vec::new(),
         };
         for spans in cells {
-            *spans = note_refs(std::mem::take(spans), &defined, &mut order, &mut missing);
+            *spans = note_refs(std::mem::take(spans), &text_of, &mut order, &mut missing);
         }
     }
+    let mut seen = HashSet::new();
+    missing.retain(|l| seen.insert(l.clone()));
     let mut warnings: Vec<String> = missing.iter().map(|l| format!("Footnote [^{l}] has no definition, so it prints as typed.")).collect();
-    let mut unused: Vec<&str> = defined.iter().copied().filter(|l| !order.iter().any(|o| o.as_str() == *l)).collect();
+    let mut unused: Vec<&str> = defs.iter().map(|d| d.0.as_str()).filter(|l| !order.contains_key(*l)).collect();
     unused.dedup();
     warnings.extend(unused.iter().map(|l| format!("Footnote [^{l}] is defined but never referenced.")));
-    let text_of = |l: &String| defs.iter().find(|d| d.0 == *l).map(|d| d.1).unwrap_or("");
-    let notes = order.iter().map(|l| parse_inline(text_of(l), smart)).collect();
+    let mut labels: Vec<(&String, &u32)> = order.iter().collect();
+    labels.sort_by_key(|l| *l.1);
+    let notes = labels.iter().map(|l| parse_inline(text_of.get(l.0.as_str()).copied().unwrap_or(""), smart)).collect();
     Parsed { blocks, notes, warnings }
 }
 
@@ -137,9 +145,9 @@ pub fn note_def(line: &str) -> Option<(String, &str)> {
     (!label.is_empty() && !label.contains(char::is_whitespace)).then(|| (label, text.trim()))
 }
 
-/// Split `[^label]` references to defined notes out of spans, numbering labels in `order`.
-/// Undefined labels stay as typed and are listed in `missing`.
-fn note_refs(spans: Vec<Span>, defined: &[&str], order: &mut Vec<String>, missing: &mut Vec<String>) -> Vec<Span> {
+/// Split `[^label]` references to defined notes out of spans, numbering labels 1, 2, 3… in
+/// `order`. Undefined labels stay as typed and are listed in `missing` (once per reference).
+fn note_refs(spans: Vec<Span>, defined: &HashMap<&str, &str>, order: &mut HashMap<String, u32>, missing: &mut Vec<String>) -> Vec<Span> {
     let mut out = Vec::new();
     for sp in spans {
         let mut lit = String::new();
@@ -148,23 +156,18 @@ fn note_refs(spans: Vec<Span>, defined: &[&str], order: &mut Vec<String>, missin
             let after = &rest[i + 2..];
             let label = after.find(']').map(|j| &after[..j]).filter(|l| !l.is_empty() && !l.contains(char::is_whitespace));
             match label {
-                Some(l) if defined.contains(&l) => {
+                Some(l) if defined.contains_key(l) => {
                     lit.push_str(&rest[..i]);
                     if !lit.is_empty() {
                         out.push(Span { text: std::mem::take(&mut lit), ..sp.clone() });
                     }
-                    let n = match order.iter().position(|o| o == l) {
-                        Some(k) => k + 1,
-                        None => {
-                            order.push(l.to_string());
-                            order.len()
-                        }
-                    } as u32;
+                    let next = order.len() as u32 + 1;
+                    let n = *order.entry(l.to_string()).or_insert(next);
                     out.push(Span { text: n.to_string(), note: Some(n), ..sp.clone() });
                     rest = &after[l.len() + 1..];
                 }
                 _ => {
-                    if let Some(l) = label.filter(|l| !missing.iter().any(|m| m == l)) {
+                    if let Some(l) = label {
                         missing.push(l.to_string());
                     }
                     lit.push_str(&rest[..i + 2]);
@@ -180,8 +183,12 @@ fn note_refs(spans: Vec<Span>, defined: &[&str], order: &mut Vec<String>, missin
     out
 }
 
-/// A table from its `|` lines; ragged rows are padded to the widest.
-fn parse_table(lines: &[&str], smart: bool) -> Block {
+const MAX_TABLE_COLS: usize = 64;
+const MAX_TABLE_CELLS: usize = 100_000;
+
+/// A table from its `|` lines; ragged rows are padded to the widest. A table wider than
+/// MAX_TABLE_COLS, or with more than MAX_TABLE_CELLS cells once padded, stays plain paragraphs.
+fn parse_table(lines: &[&str], smart: bool) -> Vec<Block> {
     let mut rows: Vec<Vec<String>> = lines.iter().map(|l| table_cells(l)).collect();
     let sep: Option<Vec<HAlign>> = rows.get(1).and_then(|r| r.iter().map(|c| column_align(c)).collect());
     let has_header = sep.is_some();
@@ -190,13 +197,16 @@ fn parse_table(lines: &[&str], smart: bool) -> Block {
         rows.remove(1);
     }
     let n = rows.iter().map(Vec::len).max().unwrap_or(0).max(align.len());
+    if n > MAX_TABLE_COLS || n.saturating_mul(rows.len()) > MAX_TABLE_CELLS {
+        return parse_blocks(&lines.join("\n"), smart);
+    }
     align.resize(n, HAlign::Left);
     let mut cells = rows.into_iter().map(|mut r| {
         r.resize(n, String::new());
         r.iter().map(|c| parse_inline(c, smart)).collect::<Vec<_>>()
     });
     let header = if has_header { cells.next().unwrap_or_default() } else { Vec::new() };
-    Block::Table { header, rows: cells.collect(), align }
+    vec![Block::Table { header, rows: cells.collect(), align }]
 }
 
 /// The cells of a `| a | b |` row; `\|` stays inside a cell.
@@ -307,9 +317,9 @@ pub fn smarten(s: &str) -> String {
     let s = s.replace("---", "—").replace("--", "—").replace("...", "…");
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
+    // emphasis markers are transparent: `*"Hi"*` opens with the char before the `*`
+    let mut prev: Option<char> = None;
     for (i, &c) in chars.iter().enumerate() {
-        // emphasis markers are transparent: `*"Hi"*` opens with the char before the `*`
-        let prev = chars[..i].iter().rev().find(|p| **p != '*' && **p != '_').copied();
         let opening = match prev {
             None => true,
             Some(p) => p.is_whitespace() || "([{—–-/".contains(p) || p == '“' || p == '‘',
@@ -318,6 +328,9 @@ pub fn smarten(s: &str) -> String {
             '"' => out.push(if opening { '“' } else { '”' }),
             '\'' => out.push(if opening && chars.get(i + 1).map(|n| !n.is_numeric()).unwrap_or(false) { '‘' } else { '’' }),
             _ => out.push(c),
+        }
+        if c != '*' && c != '_' {
+            prev = Some(c);
         }
     }
     out
@@ -367,6 +380,10 @@ mod tests {
         assert_eq!(plain(&parse_inline("*\"Hi\"* and **\"Yo\"**", true)), "“Hi” and “Yo”");
         assert_eq!(plain(&parse_inline("_'Tis_ so", true)), "‘Tis so");
         assert_eq!(smarten("say \"*no*\""), "say “*no*”");
+        // markers are skipped once, not once per later character
+        let t = std::time::Instant::now();
+        assert_eq!(smarten(&format!("{}\"", "_".repeat(200_000))), format!("{}“", "_".repeat(200_000)));
+        assert!(t.elapsed().as_secs() < 2);
     }
     #[test]
     fn underscore_inside_word_never_closes() {
@@ -391,6 +408,9 @@ mod tests {
         assert!(!is_scene_break("|---|"));
         // the editor still sees plain paragraphs
         assert!(parse_blocks("| a | b |\n|---|---|\n[^1]: n", false).iter().all(|b| matches!(b, Block::Para(_))));
+        // one wide row over many short ones isn't padded into rows x columns cells
+        let p = parse_section(&format!("|{}\n{}", "|".repeat(2000), "|\n".repeat(2000)), false);
+        assert!(p.blocks.iter().all(|b| !matches!(b, Block::Table { .. })) && p.blocks.len() == 2001);
     }
     #[test]
     fn footnotes() {

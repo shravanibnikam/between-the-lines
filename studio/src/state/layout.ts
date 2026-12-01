@@ -23,7 +23,7 @@ export function reportStaleLayout(docKey: string) {
   for (const f of staleListeners) f(docKey)
 }
 
-export function useLayout(mode: LayoutMode, scale = 1, enabled = true): LayoutState {
+export function useLayout(mode: LayoutMode, scale = 1, enabled = true, delay = 350): LayoutState {
   const { book, rev } = useStore()
   const [state, setState] = useState<Omit<LayoutState, 'retry'> & { at: string }>({ doc: null, version: '', loading: true, error: null, at: '' })
   const [nonce, setNonce] = useState(0)
@@ -60,12 +60,12 @@ export function useLayout(mode: LayoutMode, scale = 1, enabled = true): LayoutSt
         if (!cancelled) setState((s) => ({ ...s, loading: false, error: String(e) }))
       })
     }
-    const t = setTimeout(run, layoutCache.has(key) ? 0 : 350)
+    const t = setTimeout(run, layoutCache.has(key) ? 0 : delay)
     return () => {
       cancelled = true
       clearTimeout(t)
     }
-  }, [book, rev, mode, scale, enabled, nonce])
+  }, [book, rev, mode, scale, enabled, delay, nonce])
   const { at, ...rest } = state
   // Pages typeset for another mode or scale aren't these pages.
   // `~nonce` changes after a re-typeset of the same content, so PageView fetches again.

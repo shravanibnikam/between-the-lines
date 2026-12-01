@@ -101,7 +101,7 @@ interface ColumnProps {
 }
 
 export function EditorColumn({ section, area, index, misspelled, onAddWord, onIgnoreWord, titleFocus, toolbarEnd }: ColumnProps) {
-  const { book, updateBook, registerFlush, settings, focus, setFocus } = useStore()
+  const { book, updateBook, updateSectionText, registerFlush, settings, focus, setFocus } = useStore()
   const b = book!
   const scroller = useRef<HTMLDivElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
@@ -138,12 +138,8 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
     if (lines === base) return
     baseRef.current = lines
     // Only into the same book, and only if nothing else (a snapshot restore) replaced the text meanwhile.
-    updateBook((d) => {
-      if (d.id !== bookId) return
-      const s = findSection(d, id)
-      if (s && s.text === base) s.text = lines
-    })
-  }, [updateBook])
+    updateSectionText(bookId, id, base, lines)
+  }, [updateSectionText])
 
   const editor = useEditor({
     extensions: [

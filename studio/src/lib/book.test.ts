@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Book, Section } from './types.ts'
 import {
-  area, bookWords, countWords, displayTitle, findSection, fmt, hasBody, newSection, numberLabel, numbers, numberWords, roman, timeAgo,
+  area, bookWords, countWords, displayTitle, findSection, fmt, hasBody, newSection, numberLabel, numbers, numberWords, roman, timeAgo, withSectionText,
 } from './book.ts'
 
 const sec = (id: string, kind: Section['kind'], title = '', text = ''): Section => ({ ...newSection(kind, title), id, text })
@@ -125,4 +125,14 @@ test('countWords edges, hasBody, fmt, newSection', () => {
   assert.equal(newSection('Dedication').in_contents, false)
   assert.equal(newSection('Chapter').in_contents, true)
   assert.notEqual(newSection('Chapter').id, '')
+})
+
+test('withSectionText copies only the changed path and checks the base text', () => {
+  const next = withSectionText(book, 'f1', 'For you', 'For them')
+  assert.equal(findSection(next, 'f1')!.text, 'For them')
+  assert.equal(findSection(book, 'f1')!.text, 'For you')
+  assert.notEqual(next.front, book.front)
+  assert.equal(next.body, book.body)
+  assert.equal(withSectionText(book, 'f1', 'stale', 'x'), book)
+  assert.equal(withSectionText(book, 'nope', '', 'x'), book)
 })

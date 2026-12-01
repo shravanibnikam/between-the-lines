@@ -75,6 +75,8 @@ fn pdf_text_string(s: &str) -> String {
 }
 
 fn f(v: f32) -> String {
+    // a non-finite number would break the file; layout clamps, this is the last guard
+    let v = if v.is_finite() { v } else { 0.0 };
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s.is_empty() || s == "-" {

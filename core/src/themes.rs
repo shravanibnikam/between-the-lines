@@ -71,7 +71,6 @@ pub const LARGE_PRINT_BODY_PT: f32 = 16.0;
 pub const LARGE_PRINT_LINE_HEIGHT: f32 = 1.4;
 pub const DEFAULT_DAILY_GOAL: u32 = 500;
 pub const DEFAULT_BOOK_GOAL: u32 = 80_000;
-pub const WORDS_PER_MINUTE: u32 = 250;
 /// Switching to "spaced" paragraphs gives this gap and no indent; back to "indented" gives
 /// this indent and no gap.
 pub const SPACED_PARAGRAPH_EM: f32 = 0.9;

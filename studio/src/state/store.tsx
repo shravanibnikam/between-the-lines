@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { api, isTauri } from '@/lib/api'
+import { withSectionText } from '@/lib/book'
 import { registerBookFonts } from '@/lib/fonts'
 import type { Area, Book, Catalog, Settings, Summary } from '@/lib/types'
 import { Ctx, type SaveState, type Screen, type Selection, type Store } from './context'
@@ -196,6 +197,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     markChanged()
   }, [])
 
+  const updateSectionText = useCallback((bookId: string | null, id: string, base: string, text: string) => {
+    const cur = bookRef.current
+    if (!cur || cur.id !== bookId) return
+    const next = withSectionText(cur, id, base, text)
+    if (next === cur) return
+    putBook(next)
+    markChanged()
+  }, [])
+
   const replaceBook = useCallback((b: Book) => {
     putBook(b)
     markChanged()
@@ -286,11 +296,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(
     () => ({
       ready, loadError, settings, setSettings, catalog, library, refreshLibrary, book, rev, screen, setScreen,
-      selection, select, updateBook, replaceBook, openBook, closeBook, saveState, saveError, saveNow, registerFlush, flushEdits,
+      selection, select, updateBook, updateSectionText, replaceBook, openBook, closeBook, saveState, saveError, saveNow, registerFlush, flushEdits,
       focus, setFocus,
     }),
     [ready, loadError, settings, setSettings, catalog, library, refreshLibrary, book, rev, screen, selection, select,
-      updateBook, replaceBook, openBook, closeBook, saveState, saveError, saveNow, registerFlush, flushEdits, focus],
+      updateBook, updateSectionText, replaceBook, openBook, closeBook, saveState, saveError, saveNow, registerFlush, flushEdits, focus],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

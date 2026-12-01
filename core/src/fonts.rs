@@ -146,8 +146,14 @@ impl Metrics {
         if is_invisible(c) {
             return 0.0;
         }
-        let m = if self.has_char(c) { self } else { fallback(self.index, c).map(|i| &metrics()[i]).unwrap_or(self) };
-        m.advance_units(m.glyph(c)) * size / m.units_per_em
+        let (m, gid) = match self.face.glyph_index(c) {
+            Some(g) => (self, g.0),
+            None => match fallback(self.index, c) {
+                Some(i) => (&metrics()[i], metrics()[i].glyph(c)),
+                None => (self, 0),
+            },
+        };
+        m.advance_units(gid) * size / m.units_per_em
     }
 }
 

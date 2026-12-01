@@ -1,6 +1,6 @@
 // The outline: front matter, story and back matter, with add, move, rename and delete.
 import { Plus } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
@@ -27,6 +27,7 @@ export function Outline({ onRename, className }: { onRename: () => void; classNa
   const [over, setOver] = useState<{ a: Area; i: number } | null>(null)
   const b = book!
   const n = numbers(b)
+  const wordsOf = useMemo(() => new Map([...b.front, ...b.body, ...b.back].map((s) => [s.id, countWords(s.text)])), [b.front, b.body, b.back])
   const delSection = del ? area(b, del.a)[del.i] : undefined
 
   return (
@@ -100,7 +101,7 @@ export function Outline({ onRename, className }: { onRename: () => void; classNa
                         >
                           <span className={cn('num text-[13px]', sel ? 'text-brand-ink' : 'text-muted-foreground')}>{num ?? ''}</span>
                           <span className="truncate">{title}</span>
-                          <span className={cn('num text-[12px]', sel ? 'text-brand-ink' : 'text-muted-foreground')}>{s.text ? fmt(countWords(s.text)) : ''}</span>
+                          <span className={cn('num text-[12px]', sel ? 'text-brand-ink' : 'text-muted-foreground')}>{s.text ? fmt(wordsOf.get(s.id) ?? 0) : ''}</span>
                         </button>
                       </ContextMenuTrigger>
                       <ContextMenuContent className="w-52">

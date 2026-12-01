@@ -51,7 +51,9 @@
       for (const [key, re] of Object.entries(MATCH)) {
         const asset = (rel.assets || []).find(x => re.test(x.name));
         if (!asset) continue;
-        $$(`[data-asset="${key}"]`).forEach(a => { a.href = asset.browser_download_url; a.hidden = false; }); // the Flatpak link is hidden until a release has one
+        // only GitHub download links; anything else falls back to the releases page
+        const url = asset.browser_download_url.startsWith('https://github.com/') ? asset.browser_download_url : `https://github.com/${REPO}/releases/latest`;
+        $$(`[data-asset="${key}"]`).forEach(a => { a.href = url; a.hidden = false; }); // the Flatpak link is hidden until a release has one
         $$(`[data-size="${key}"]`).forEach(s => (s.textContent = mb(asset.size)));
       }
       setPrimary();

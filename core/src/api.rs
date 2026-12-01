@@ -86,21 +86,23 @@ fn mode_name(m: &str) -> Res<&'static str> {
 /// (notes, world, goals, stats, spelling, ebook settings and cover, section ids, times) are left
 /// out. The book id stays in: it says whose images the pages show.
 fn content_key(book: &Book, mode: &str, scale: f32) -> u64 {
-    let mut b = book.clone();
-    b.meta.cover.clear();
-    b.world.clear();
-    b.goals = Goals::default();
-    b.stats = WritingStats::default();
-    b.spelling = SpellSettings::default();
-    b.ebook = EbookSettings::default();
-    b.created = 0;
-    b.modified = 0;
-    for s in b.front.iter_mut().chain(b.body.iter_mut()).chain(b.back.iter_mut()) {
-        s.id.clear();
-        s.notes.clear();
-    }
+    // borrowed, not cloned; no `..`, so a new field has to be sorted in or out here
+    let Book { format, id, meta, front, body, back, style, print, ebook: _, terms, world: _, goals: _, stats: _, restart_numbers_each_part, smart_quotes, spelling: _, created: _, modified: _ } = book;
+    let meta = BookMeta { cover: String::new(), ..meta.clone() };
+    let sections: Vec<Vec<_>> = [front, body, back]
+        .into_iter()
+        .map(|v| {
+            v.iter()
+                .map(|s| {
+                    let Section { id: _, kind, title, subtitle, text, pov, in_contents, drop_cap, notes: _ } = s;
+                    (kind, title, subtitle, text, pov, in_contents, drop_cap)
+                })
+                .collect()
+        })
+        .collect();
+    let key = (format, id, &meta, sections, style, print, terms, restart_numbers_each_part, smart_quotes);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&b).unwrap_or_default().hash(&mut h);
+    serde_json::to_vec(&key).unwrap_or_default().hash(&mut h);
     mode.hash(&mut h);
     scale.to_bits().hash(&mut h);
     h.finish()
@@ -506,10 +508,10 @@ impl Api {
                 if !is_export {
                     return Err("Only exported books can be copied.".into());
                 }
-                let m = std::fs::symlink_metadata(src).map_err(|e| format!("Couldn't find that file: {e}"))?;
-                if !m.is_file() {
-                    return Err("Only exported books can be copied.".into());
-                }
+                // opened now and read from this handle later, so a file swapped in meanwhile isn't copied
+                let mut file = storage::open_plain(src)
+                    .map_err(|e| format!("Couldn't find that file: {e}"))?
+                    .ok_or("Only exported books can be copied.")?;
                 let root = std::fs::canonicalize(storage::app_dir()).map_err(|e| e.to_string())?;
                 let dest = std::path::Path::new(&dest);
                 if !dest.is_absolute() {
@@ -522,7 +524,8 @@ impl Api {
                 if dest.is_dir() || dest.file_name().is_none() {
                     return Err("The destination is a folder, not a file.".into());
                 }
-                let bytes = std::fs::read(src).map_err(|e| format!("Couldn't read that file: {e}"))?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(|e| format!("Couldn't read that file: {e}"))?;
                 // a new file renamed into place, so a link at dest is replaced, not written through
                 storage::write_atomic(dest, &bytes).map_err(|e| format!("Couldn't save the copy: {e}"))?;
                 Ok(Value::Null)
@@ -531,6 +534,10 @@ impl Api {
                 let (id, path): (String, String) = (arg(a, "book")?, arg(a, "path")?);
                 existing(&id)?;
                 let path = Path::new(&path);
+                // a pipe or device would block or never end
+                if !std::fs::metadata(path).map_err(|e| format!("Couldn't read that image: {e}"))?.is_file() {
+                    return Err("Only PNG and JPEG images can be added.".into());
+                }
                 let mut bytes = Vec::new();
                 std::fs::File::open(path)
                     .and_then(|f| f.take(image::MAX_BYTES + 1).read_to_end(&mut bytes))

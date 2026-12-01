@@ -1,11 +1,14 @@
 //! Spell checking with the open-source English (US) Hunspell dictionary from LibreOffice
 //! (SCOWL word list), read by the `spellbook` crate. Results are cached per word.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 const AFF: &str = include_str!("../assets/dictionaries/en_US.aff");
 const DIC: &str = include_str!("../assets/dictionaries/en_US.dic");
+/// Cached words and suggestion lists kept before the cache starts over.
+const MAX_KNOWN: usize = 200_000;
+const MAX_SUGGESTED: usize = 5_000;
 
 struct Speller {
     dict: spellbook::Dictionary,
@@ -58,8 +61,15 @@ pub fn words(text: &str) -> Vec<(usize, usize)> {
     if let Some(s) = start {
         out.push((s, text.len()));
     }
+    // both lists run in text order, so one cursor walks the names alongside the words
     let names = image_names(text);
-    out.retain(|(s, _)| !names.iter().any(|r| r.contains(s)));
+    let mut k = 0;
+    out.retain(|(s, _)| {
+        while names.get(k).is_some_and(|r| r.end <= *s) {
+            k += 1;
+        }
+        !names.get(k).is_some_and(|r| r.contains(s))
+    });
     out
 }
 
@@ -84,12 +94,12 @@ pub fn misspelled(word: &str, extra: &[String]) -> bool {
 }
 
 /// Accepted words in the form `misspelled_norm` compares against (normalise once per text).
-pub fn norm_extra(extra: &[String]) -> Vec<String> {
+pub fn norm_extra(extra: &[String]) -> HashSet<String> {
     extra.iter().map(|e| e.replace('’', "'").to_lowercase()).collect()
 }
 
 /// `misspelled` with `extra` already normalised by `norm_extra`.
-pub fn misspelled_norm(word: &str, extra: &[String]) -> bool {
+pub fn misspelled_norm(word: &str, extra: &HashSet<String>) -> bool {
     let w = word.replace('’', "'");
     if w.chars().any(|c| c.is_ascii_digit()) {
         return false; // ordinals, years, codes
@@ -113,6 +123,9 @@ pub fn misspelled_norm(word: &str, extra: &[String]) -> bool {
     } else {
         s.dict.check(&w) || w.strip_suffix("'s").map(|b| s.dict.check(b)).unwrap_or(false)
     };
+    if s.known.len() >= MAX_KNOWN {
+        s.known.clear();
+    }
     s.known.insert(w, ok);
     !ok
 }
@@ -131,6 +144,9 @@ pub fn suggest(word: &str, n: usize) -> Vec<String> {
     }
     let mut out = Vec::new();
     s.dict.suggest(&w, &mut out);
+    if s.suggestions.len() >= MAX_SUGGESTED {
+        s.suggestions.clear();
+    }
     s.suggestions.insert(w, out.clone());
     out.into_iter().take(n).collect()
 }
@@ -193,5 +209,7 @@ mod tests {
         // an image's caption is checked, its file name isn't
         assert_eq!(words("A\n![Sea view](img-3f2a.png)\nB"), vec![(0, 1), (4, 7), (8, 12), (28, 29)]);
         assert!(misspellings("his 2nd and 1990s O’Brien", &["O’Brien".into()]).is_empty());
+        let two = "![a](x-1.png)\nSea\n![b](y-2.png)";
+        assert_eq!(words(two).iter().map(|&(a, b)| &two[a..b]).collect::<Vec<_>>(), ["a", "Sea", "b"]);
     }
 }

@@ -7,6 +7,7 @@ use crate::ornaments::{self, Prim};
 use std::fmt::Write as _;
 
 fn n(v: f32) -> String {
+    let v = if v.is_finite() { v } else { 0.0 };
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s.is_empty() || s == "-" || s == "-0" {

@@ -172,7 +172,7 @@ impl<'a> Typesetter<'a> {
         };
         match style {
             SceneBreakStyle::Ornament if self.st.scene_ornament != "none" => {
-                let hgt = self.base * 1.25 * self.st.ornament_scale.clamp(0.4, 3.0);
+                let hgt = self.base * 1.25 * self.st.ornament_scale;
                 let wid = (crate::ornaments::shapes(&self.st.scene_ornament).0
                     / crate::ornaments::shapes(&self.st.scene_ornament).1
                     * hgt)

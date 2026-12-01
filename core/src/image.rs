@@ -62,17 +62,11 @@ pub fn path(book: &str, name: &str) -> Option<PathBuf> {
 fn open(book: &str, name: &str) -> Result<std::fs::File, String> {
     let p = path(book, name).ok_or("That image name isn't valid.")?;
     // a link in images/ (or images/ itself as a link) could point anywhere, so it's refused
-    let file_ok = std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false);
-    let dir_ok = std::fs::symlink_metadata(storage::images_dir(book)).map(|m| m.is_dir()).unwrap_or(false);
-    if !file_ok || !dir_ok {
+    if !std::fs::symlink_metadata(storage::images_dir(book)).map(|m| m.is_dir()).unwrap_or(false) {
         return Err("That image wasn't found.".into());
     }
-    let f = std::fs::File::open(p).map_err(|_| "That image wasn't found.".to_string())?;
-    let m = f.metadata().map_err(|e| e.to_string())?;
-    if !m.is_file() {
-        return Err("That image wasn't found.".into());
-    }
-    if m.len() > MAX_BYTES {
+    let f = storage::open_plain(&p).ok().flatten().ok_or("That image wasn't found.")?;
+    if f.metadata().map_err(|e| e.to_string())?.len() > MAX_BYTES {
         return Err("That image is over 40 MB.".into());
     }
     Ok(f)
