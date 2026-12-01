@@ -225,7 +225,7 @@ fn page(lang: &str, title: &str, body: &str, epub_type: &str) -> String {
 }
 
 fn css(book: &Book, fonts: &[(String, String, bool, bool)]) -> String {
-    let st = &book.style;
+    let st = &book.style.clamped();
     let mut c = String::new();
     for (family, file, bold, italic) in fonts {
         c.push_str(&format!(

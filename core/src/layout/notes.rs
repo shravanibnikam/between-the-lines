@@ -6,7 +6,11 @@ impl<'a> Typesetter<'a> {
     /// Set a section's footnotes into lines, ready for their references (and note its warnings).
     pub(super) fn start_notes(&mut self, notes: &[Vec<Span>], warnings: Vec<String>) {
         let title = self.running_title.last().cloned().unwrap_or_default();
-        self.warnings.extend(warnings.into_iter().map(|w| if title.is_empty() { w } else { format!("{title}: {w}") }));
+        for w in warnings {
+            let w = if title.is_empty() { w } else { format!("{title}: {w}") };
+            self.warned.insert(w.clone());
+            self.warnings.push(w);
+        }
         self.notes = notes.iter().enumerate().map(|(i, spans)| Some(self.note_lines(i as u32 + 1, spans))).collect();
     }
 

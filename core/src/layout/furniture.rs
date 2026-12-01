@@ -129,12 +129,24 @@ impl<'a> Typesetter<'a> {
                 if !text.trim().is_empty() {
                     let track = if self.st.header_small_caps { size * 0.08 } else { 0.0 };
                     let (mut words, mut wdt) = self.running_head(&text, size, track);
-                    // too long for the line: shorten it with an ellipsis
-                    let mut chars: Vec<char> = text.chars().collect();
-                    while wdt > tw && chars.len() > 1 {
-                        chars.pop();
-                        let t: String = chars.iter().collect();
-                        (words, wdt) = self.running_head(&format!("{}…", t.trim_end()), size, track);
+                    // too long for the line: shorten it with an ellipsis, keeping the longest
+                    // start that fits (at least one character); the width grows with the start
+                    let chars: Vec<char> = text.chars().collect();
+                    if wdt > tw && chars.len() > 1 {
+                        let cut = |k: usize| {
+                            let t: String = chars[..k].iter().collect();
+                            self.running_head(&format!("{}…", t.trim_end()), size, track)
+                        };
+                        let (mut lo, mut hi) = (1, chars.len() - 1);
+                        while lo < hi {
+                            let mid = (lo + hi).div_ceil(2);
+                            if cut(mid).1 <= tw {
+                                lo = mid;
+                            } else {
+                                hi = mid - 1;
+                            }
+                        }
+                        (words, wdt) = cut(lo);
                     }
                     let mut x = left + (tw - wdt) / 2.0;
                     for w in &words {

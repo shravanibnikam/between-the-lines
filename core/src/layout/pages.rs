@@ -154,11 +154,18 @@ impl<'a> Typesetter<'a> {
             let title = if e.level == 0 && e.folio.is_empty() { e.title.to_uppercase() } else { e.title.clone() };
             let fw = self.measure(self.body.regular, &e.folio, size);
             let max_title = tw - indent - fw - size * 2.0;
-            let mut t = title.clone();
-            while self.measure(face, &t, size) > max_title && t.chars().count() > 4 {
-                t.pop();
+            // the longest start that fits (at least four characters), in one pass
+            let (mut acc, mut fit, len) = (0.0, 0, title.chars().count());
+            for c in title.chars() {
+                acc += metrics()[face].char_width(c, size);
+                if acc > max_title {
+                    break;
+                }
+                fit += 1;
             }
-            if t != title {
+            let keep = fit.max(4).min(len);
+            let mut t: String = title.chars().take(keep).collect();
+            if keep < len {
                 t = format!("{}…", t.trim_end());
             }
             self.text_item(left + indent, bl, size, face, &t, INK, 0.0, slant);

@@ -88,19 +88,6 @@ impl SectionKind {
         SectionKind::Foreword,
         SectionKind::Preface,
     ];
-    pub const BODY: [SectionKind; 4] =
-        [SectionKind::Chapter, SectionKind::Prologue, SectionKind::Epilogue, SectionKind::Part];
-    pub const BACK: [SectionKind; 5] = [
-        SectionKind::Afterword,
-        SectionKind::Acknowledgements,
-        SectionKind::AboutAuthor,
-        SectionKind::AlsoBy,
-        SectionKind::Custom,
-    ];
-    /// Whether this kind of page has a running text body the author writes.
-    pub fn has_body(self) -> bool {
-        !matches!(self, SectionKind::TitlePage | SectionKind::Contents)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -422,6 +409,26 @@ pub struct StyleProfile {
 impl Default for StyleProfile {
     fn default() -> Self {
         crate::themes::builtin_themes().into_iter().next().unwrap()
+    }
+}
+
+impl StyleProfile {
+    /// The style with its free numbers pulled into the ranges print and EPUB can use (a
+    /// saved or imported file can hold anything: 1e39 reads as infinity; NaN goes to the low end).
+    pub fn clamped(&self) -> StyleProfile {
+        let c = |v: f32, lo: f32, hi: f32| if v.is_nan() { lo } else { v.clamp(lo, hi) };
+        StyleProfile {
+            base_size_pt: c(self.base_size_pt, 6.0, 30.0),
+            line_height: c(self.line_height, 1.0, 2.5),
+            paragraph_spacing_em: c(self.paragraph_spacing_em, 0.0, 4.0),
+            first_indent_em: c(self.first_indent_em, 0.0, 8.0),
+            title_scale: c(self.title_scale, 0.8, 6.0),
+            number_scale: c(self.number_scale, 0.6, 6.0),
+            ornament_scale: c(self.ornament_scale, 0.4, 3.0),
+            sink_lines: c(self.sink_lines, 0.0, 20.0),
+            opener_gap_em: c(self.opener_gap_em, 0.0, 12.0),
+            ..self.clone()
+        }
     }
 }
 
@@ -769,13 +776,6 @@ impl Book {
             Area::Back => &self.back,
         }
     }
-    pub fn area_mut(&mut self, a: Area) -> &mut Vec<Section> {
-        match a {
-            Area::Front => &mut self.front,
-            Area::Body => &mut self.body,
-            Area::Back => &mut self.back,
-        }
-    }
 
     /// Every section in reading order with its area.
     pub fn all_sections(&self) -> impl Iterator<Item = (Area, usize, &Section)> {
@@ -789,10 +789,6 @@ impl Book {
 
     pub fn word_count(&self) -> u64 {
         self.all_sections().map(|(_, _, s)| count_words(&s.text) as u64).sum()
-    }
-
-    pub fn body_word_count(&self) -> u64 {
-        self.body.iter().map(|s| count_words(&s.text) as u64).sum()
     }
 
     /// Chapter numbers for body sections (None for prologue, epilogue and parts),

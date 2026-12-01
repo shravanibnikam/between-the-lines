@@ -48,13 +48,13 @@ impl<'a> Typesetter<'a> {
     pub(super) fn opener_at(&mut self, label: &Option<String>, title: &Option<String>, subtitle: &str, pov: &str, sink: bool, scale: f32) {
         let st = self.st.clone();
         if sink {
-            self.y = self.top + st.sink_lines.clamp(0.0, 20.0) * self.leading;
+            self.y = self.top + st.sink_lines * self.leading;
         }
-        let orn_h = self.base * 2.0 * st.ornament_scale.clamp(0.4, 3.0) * scale;
+        let orn_h = self.base * 2.0 * st.ornament_scale * scale;
         self.ornament(&st.chapter_ornament, orn_h);
         let tw = self.text_width();
-        let num_size = self.base * st.number_scale.clamp(0.6, 6.0) * scale;
-        let title_size = self.base * st.title_scale.clamp(0.8, 6.0) * scale;
+        let num_size = self.base * st.number_scale * scale;
+        let title_size = self.base * st.title_scale * scale;
         let (title_face, title_slant) = self.heading.pick(false, st.title_italic);
         let num_face = self.number.regular;
         let ncol = hex_rgb(&st.number_color);
@@ -112,7 +112,7 @@ impl<'a> Typesetter<'a> {
                 self.aligned(&l, self.body.regular, size, by, st.heading_align, ncol, size * 0.12, false);
             }
         }
-        self.y += st.opener_gap_em.clamp(0.0, 12.0) * self.base * scale;
+        self.y += st.opener_gap_em * self.base * scale;
         self.snap_to_grid();
     }
 

@@ -5,6 +5,7 @@
 use crate::fonts::{self, metrics};
 use crate::markup::{self, Block, Span};
 use crate::model::*;
+use std::collections::HashSet;
 
 mod furniture;
 mod measure;
@@ -232,11 +233,13 @@ struct Typesetter<'a> {
     /// Footnote lines owed to the foot of the current page.
     foot: Vec<Line>,
     warnings: Vec<String>,
+    /// The same warnings, to keep each once.
+    warned: HashSet<String>,
 }
 
 impl<'a> Typesetter<'a> {
     fn new(book: &'a Book, opts: Opts) -> Self {
-        let mut st = book.style.clone();
+        let mut st = book.style.clamped();
         if opts.large_print {
             st.base_size_pt = st.base_size_pt.max(LARGE_PRINT_SIZE);
             st.line_height = st.line_height.max(crate::themes::LARGE_PRINT_LINE_HEIGHT);
@@ -255,8 +258,8 @@ impl<'a> Typesetter<'a> {
         };
         let (inside, outside) = fit(pr.margin_inside_in, pr.margin_outside_in, w);
         let (top, bottom) = fit(pr.margin_top_in, pr.margin_bottom_in, h);
-        let base = st.base_size_pt.clamp(6.0, 30.0);
-        let leading = base * st.line_height.clamp(1.0, 2.5);
+        let base = st.base_size_pt;
+        let leading = base * st.line_height;
         let body = faces_for(&st.body_font);
         let space_w = metrics()[body.regular].char_width(' ', base);
         Typesetter {
@@ -286,11 +289,12 @@ impl<'a> Typesetter<'a> {
             notes: Vec::new(),
             foot: Vec::new(),
             warnings: Vec::new(),
+            warned: HashSet::new(),
         }
     }
 
     fn warn(&mut self, w: String) {
-        if !self.warnings.contains(&w) {
+        if self.warned.insert(w.clone()) {
             self.warnings.push(w);
         }
     }
@@ -432,21 +436,30 @@ pub fn typeset(book: &Book, opts: Opts) -> Doc {
 }
 
 fn typeset_passes(book: &Book, opts: Opts) -> Doc {
-    // First pass finds where chapters land; the second fills in the contents page
-    // (both passes have the same number of contents lines, so pages don't move).
+    // The first pass finds where chapters land; then each contents section is set again
+    // with the page numbers. It has one line per entry either way (and no footnotes, so
+    // nothing carries over from the pages before it), so it fills the same pages and
+    // nothing else moves.
     let mut first = Typesetter::new(book, opts);
     first.known_toc = toc_skeleton(book);
     first.run();
     first.furniture();
-    let has_contents = book.front.iter().any(|s| s.kind == SectionKind::Contents);
-    if !has_contents {
-        return Doc { w: first.w, h: first.h, toc: first.toc, starts: first.starts, pages: first.pages, warnings: first.warnings, ..Default::default() };
+    for (i, s) in book.front.iter().enumerate() {
+        let key = (Area::Front, i);
+        if s.kind != SectionKind::Contents {
+            continue;
+        }
+        let Some(at) = first.starts.iter().find(|(k, _)| *k == key).map(|(_, p)| *p) else { continue };
+        let old = first.pages[at..].iter().take_while(|p| p.section == Some(key)).count();
+        let mut t = Typesetter::new(book, opts);
+        t.known_toc = first.toc.clone();
+        t.pages = first.pages[..at].to_vec();
+        t.contents_page(key);
+        debug_assert_eq!(t.pages.len(), at + old, "the contents moved pages");
+        // front matter gets no running heads or folios, so furniture() has nothing to add
+        first.pages.splice(at..at + old, t.pages.drain(at..));
     }
-    let mut second = Typesetter::new(book, opts);
-    second.known_toc = first.toc.clone();
-    second.run();
-    second.furniture();
-    Doc { w: second.w, h: second.h, toc: second.toc, starts: second.starts, pages: second.pages, warnings: second.warnings, ..Default::default() }
+    Doc { w: first.w, h: first.h, toc: first.toc, starts: first.starts, pages: first.pages, warnings: first.warnings, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -1048,5 +1061,111 @@ mod tests {
         b.style.no_indent_after_heading = false;
         let indented = x_of(&typeset(&b, Opts::default()));
         assert!((indented - flush - b.style.first_indent_em * b.style.base_size_pt).abs() < 0.01, "{flush} {indented}");
+    }
+
+    #[test]
+    fn zero_width_pieces_typeset_quickly() {
+        // every piece between soft hyphens has no width, so only the piece cap ends a line
+        let invisible = "\u{200b}\u{ad}".repeat(40_000);
+        let shy_run = format!("a{}b", "\u{ad}".repeat(40_000));
+        // (a word wider than the line sends the paragraph past the whole-word pass)
+        let b = one_chapter(&format!("Start {invisible} middle {shy_run} {} end.", "x".repeat(300)));
+        let t = std::time::Instant::now();
+        let d = typeset(&b, Opts::default());
+        assert!(t.elapsed().as_secs_f32() < 5.0, "{:?}", t.elapsed());
+        assert!(d.pages.iter().flat_map(texts).any(|t| t.3.contains("end.")));
+    }
+
+    #[test]
+    fn huge_titles_are_shortened_quickly() {
+        let mut b = book();
+        b.meta.title = "Word ".repeat(8_000);
+        b.body[0].title = "Title ".repeat(7_000);
+        b.print.header_left = HeaderContent::BookTitle;
+        let t = std::time::Instant::now();
+        let d = typeset(&b, Opts::default());
+        assert!(t.elapsed().as_secs_f32() < 5.0, "{:?}", t.elapsed());
+        // each page's running head, in lower case (it may be set in small capitals)
+        let hs: Vec<String> = d.pages.iter().map(|p| texts(p).into_iter().filter(|t| t.1 < 50.0).map(|t| t.3.to_lowercase()).collect()).collect();
+        assert!(hs.iter().any(|t| t.starts_with("word") && t.ends_with('…')), "{hs:?}");
+        // and the contents line
+        let ci = b.front.iter().position(|s| s.kind == SectionKind::Contents).unwrap();
+        let toc: Vec<_> = d.pages.iter().filter(|p| p.section == Some((Area::Front, ci))).flat_map(texts).map(|t| t.3).collect();
+        assert!(toc.iter().any(|t| t.contains("Title") && t.ends_with('…')), "{toc:?}");
+    }
+
+    #[test]
+    fn contents_pass_matches_a_full_second_pass() {
+        let mut b = book();
+        // enough chapters for the contents to run over a page, and a second contents page
+        let ch = b.body[1].clone();
+        for _ in 0..50 {
+            b.body.push(ch.clone());
+        }
+        let ci = b.front.iter().position(|s| s.kind == SectionKind::Contents).unwrap();
+        b.front.push(b.front[ci].clone());
+        let new = typeset_passes(&b, Opts::default());
+        // what typeset_passes did before: the whole book set twice
+        let mut first = Typesetter::new(&b, Opts::default());
+        first.known_toc = toc_skeleton(&b);
+        first.run();
+        first.furniture();
+        let mut old = Typesetter::new(&b, Opts::default());
+        old.known_toc = first.toc.clone();
+        old.run();
+        old.furniture();
+        assert_eq!(serde_json::to_string(&new.pages).unwrap(), serde_json::to_string(&old.pages).unwrap());
+        assert_eq!(serde_json::to_string(&new.toc).unwrap(), serde_json::to_string(&old.toc).unwrap());
+        assert_eq!(new.starts, old.starts);
+        assert_eq!(new.warnings, old.warnings);
+        let contents: Vec<_> = new.pages.iter().filter(|p| p.section == Some((Area::Front, ci))).collect();
+        assert!(contents.len() >= 2, "{}", contents.len());
+        let folio = &new.toc.last().unwrap().folio;
+        assert!(!folio.is_empty() && contents.iter().flat_map(|p| texts(p)).any(|t| &t.3 == folio));
+    }
+
+    #[test]
+    fn extreme_style_numbers_print_finite() {
+        let mut b = book();
+        let st: StyleProfile = serde_json::from_str(
+            r#"{"first_indent_em": 1e39, "paragraph_spacing_em": 1e39, "line_height": 1e39, "title_scale": 1e39, "number_scale": -1e39, "base_size_pt": 1e39}"#,
+        )
+        .unwrap();
+        assert!(st.first_indent_em.is_infinite());
+        b.style = StyleProfile { builtin: b.style.builtin.clone(), ..st };
+        b.style.ornament_scale = f32::NAN;
+        b.style.sink_lines = f32::NAN;
+        b.style.opener_gap_em = f32::NAN;
+        b.style.chapter_ornament = "stars".into();
+        // a printed number that isn't one ("inf", "-inf", "NaN"), not a word containing "inf"
+        let bad = |s: &str| {
+            let alpha = |i: Option<&u8>| i.is_some_and(|c| c.is_ascii_alphabetic());
+            s.contains("NaN") || s.match_indices("inf").any(|(i, _)| !alpha(i.checked_sub(1).and_then(|j| s.as_bytes().get(j))) && !alpha(s.as_bytes().get(i + 3)))
+        };
+        for nan in [false, true] {
+            if nan {
+                b.style.first_indent_em = f32::NAN;
+                b.style.paragraph_spacing_em = f32::NAN;
+                b.style.line_height = f32::NAN;
+                b.style.title_scale = f32::NAN;
+                b.style.base_size_pt = f32::NAN;
+            }
+            let d = typeset(&b, Opts::default());
+            for it in d.pages.iter().flat_map(|p| &p.items) {
+                let v = match it {
+                    Item::Text { x, y, size, spacing, .. } => vec![*x, *y, *size, *spacing],
+                    Item::Line { x1, y1, x2, y2, width, .. } => vec![*x1, *y1, *x2, *y2, *width],
+                    Item::Ornament { x, y, w, h, .. } | Item::Image { x, y, w, h, .. } => vec![*x, *y, *w, *h],
+                };
+                assert!(v.iter().all(|n| n.is_finite()), "{it:?}");
+            }
+            let svg = crate::svg::page_svg(&d, d.page_of(Area::Body, 0).unwrap(), "white");
+            assert!(!bad(&svg), "{svg}");
+            let epub = crate::epub::write(&b, EbookTarget::Generic).unwrap().bytes;
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(epub)).unwrap();
+            let mut css = String::new();
+            std::io::Read::read_to_string(&mut z.by_name("OEBPS/style.css").unwrap(), &mut css).unwrap();
+            assert!(!bad(&css), "{css}");
+        }
     }
 }
