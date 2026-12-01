@@ -187,6 +187,8 @@ fn read_book(path: &Path) -> Result<Book, String> {
 pub fn load(path: &Path) -> Result<Book, String> {
     let mut book = match read_book(path) {
         Ok(b) => b,
+        // a link or folder where the book should be is an error, not a reason to open the older copy
+        Err(e) if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) => return Err(e),
         Err(e) => {
             let mut bak = path.as_os_str().to_owned();
             bak.push(".bak");
@@ -504,7 +506,7 @@ pub(crate) mod tests {
         std::fs::write(outside.join("secret.json"), serde_json::to_vec(&book("link-book", "Secret")).unwrap()).unwrap();
         std::fs::remove_file(&p).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.json"), &p).unwrap();
-        assert!(read_book(&p).is_err());
+        assert!(read_book(&p).is_err() && load(&p).is_err()); // not the older .bak, silently
         save(&book("link-book", "After")).unwrap();
         let bak = std::fs::read(book_dir("link-book").join("book.json.bak")).unwrap();
         assert_ne!(serde_json::from_slice::<Book>(&bak).unwrap().meta.title, "Secret");
