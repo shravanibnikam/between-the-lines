@@ -147,13 +147,31 @@ pub fn list() -> Vec<Summary> {
 /// Largest book file read or saved.
 const MAX_BOOK: u64 = 256 * 1024 * 1024;
 
-/// A book file's bytes: only a regular file (not a pipe or device), up to 256 MB.
-fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
-        return Err("This book file isn't a normal file.".into());
+/// Open `path` only when it is a regular file and not a link (`None` otherwise). On unix the file
+/// opened must be the one `symlink_metadata` saw, so a link swapped in between is refused too.
+// ponytail: std has no O_NOFOLLOW/O_NONBLOCK (needs libc), so a pipe swapped in between the two calls can still block one thread
+pub(crate) fn open_plain(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let before = std::fs::symlink_metadata(path)?;
+    if !before.is_file() {
+        return Ok(None);
     }
+    let f = std::fs::File::open(path)?;
+    let m = f.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (m.dev(), m.ino()) != (before.dev(), before.ino()) {
+            return Ok(None);
+        }
+    }
+    Ok(m.is_file().then_some(f))
+}
+
+/// A book file's bytes: only a regular file (not a link, pipe or device), up to 256 MB.
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    let f = open_plain(path).map_err(|e| e.to_string())?.ok_or("This book file isn't a normal file.")?;
     let mut buf = Vec::new();
-    std::fs::File::open(path).and_then(|f| f.take(MAX_BOOK + 1).read_to_end(&mut buf)).map_err(|e| e.to_string())?;
+    f.take(MAX_BOOK + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
     if buf.len() as u64 > MAX_BOOK {
         return Err("This book file is too large to open.".into());
     }
@@ -229,6 +247,9 @@ pub fn save_snapshot(book: &Book, name: &str) -> Result<(), String> {
     let file = format!("{when}-{}.json", crate::model::new_id());
     let dir = snapshots_dir(&book.id)?;
     let json = serde_json::to_string(book).map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_BOOK {
+        return Err("This book is too large to save.".into());
+    }
     // ponytail: one process-wide lock; index.json is read-modify-write, so concurrent snapshots would drop entries
     static INDEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -332,10 +353,10 @@ pub fn write_export(id: &str, file_name: &str, bytes: &[u8]) -> Result<PathBuf, 
     Ok(p)
 }
 
-/// Exported books: a plain file name ending in .pdf or .epub.
+/// Exported books: a plain file name ending in .pdf or .epub, in lower case as exports are
+/// named and as the opener's globs match.
 pub fn is_export_name(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name) && (l.ends_with(".pdf") || l.ends_with(".epub"))
+    Path::new(name).file_name().and_then(|n| n.to_str()) == Some(name) && (name.ends_with(".pdf") || name.ends_with(".epub"))
 }
 
 /// Save a new image in the book's images folder; an existing one is never replaced.
@@ -478,7 +499,15 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&outside, book_dir("link-book").join("exports")).unwrap();
         assert!(exports_dir("link-book").is_err() && write_export("link-book", "a.pdf", b"x").is_err());
         assert!(!outside.join("a.pdf").exists() && load(&p).is_ok());
-        assert!(is_export_name("A.PDF") && is_export_name("b.epub") && !is_export_name("book.json") && !is_export_name("../a.pdf"));
+        assert!(is_export_name("a.pdf") && is_export_name("b.epub") && !is_export_name("A.PDF") && !is_export_name("book.json") && !is_export_name("../a.pdf"));
+        // a linked book.json is refused, and its target never reaches the .bak
+        std::fs::write(outside.join("secret.json"), serde_json::to_vec(&book("link-book", "Secret")).unwrap()).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.json"), &p).unwrap();
+        assert!(read_book(&p).is_err());
+        save(&book("link-book", "After")).unwrap();
+        let bak = std::fs::read(book_dir("link-book").join("book.json.bak")).unwrap();
+        assert_ne!(serde_json::from_slice::<Book>(&bak).unwrap().meta.title, "Secret");
         let _ = delete("link-book");
         let _ = std::fs::remove_dir_all(&outside);
     }

@@ -148,14 +148,22 @@ fn blocks_html(book: &Book, text: &str, drop_cap: bool, lead: FirstParagraph, ce
             }
         }
     }
-    // a note referenced twice links back to its first reference (ids are unique)
-    for n in 1..=parsed.notes.len() {
-        let id = format!(" id=\"fnref{n}\"");
-        if let Some(i) = html.find(&id) {
-            let rest = html.split_off(i + id.len()).replace(&id, "");
-            html.push_str(&rest);
+    // a note referenced twice links back to its first reference (ids are unique): one pass
+    // that drops every later ` id="fnrefN"` (text is escaped, so only noterefs hold one)
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = String::with_capacity(html.len());
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find(" id=\"fnref") {
+        let tail = &rest[i + 10..];
+        let end = i + 10 + tail.find('"').map_or(tail.len(), |j| j + 1);
+        kept.push_str(&rest[..i]);
+        if seen.insert(&rest[i..end]) {
+            kept.push_str(&rest[i..end]);
         }
+        rest = &rest[end..];
     }
+    kept.push_str(rest);
+    let mut html = kept;
     // footnotes pop up in readers that support them, and sit at the chapter's end in others
     for (i, note) in parsed.notes.iter().enumerate() {
         let n = i + 1;
@@ -806,5 +814,14 @@ mod tests {
         assert!(ch.find("<aside").unwrap() > ch.find("</table>").unwrap());
         // numbering restarts in the next chapter
         assert!(get("chapter-002.xhtml").contains("href=\"#fn1\" id=\"fnref1\"><sup>1</sup>"));
+    }
+
+    #[test]
+    fn repeated_note_refs_keep_one_back_link_each() {
+        let h = blocks_html(&Book::default(), "A[^a] B[^b] C[^a].\n> D[^b] E[^a].\n[^a]: X.\n[^b]: Y.", false, FirstParagraph::Plain, false, None);
+        let r = |n: u32, id: bool| format!("<a epub:type=\"noteref\" href=\"#fn{n}\"{}><sup>{n}</sup></a>", if id { format!(" id=\"fnref{n}\"") } else { String::new() });
+        let want = format!(">A{} B{} C{}.</p>\n<blockquote><p>D{} E{}.</p></blockquote>\n<aside", r(1, true), r(2, true), r(1, false), r(2, false), r(1, false));
+        assert!(h.contains(&want), "{h}");
+        assert!(h.ends_with("<a href=\"#fnref2\">2.</a> Y.</p></aside>\n"), "{h}");
     }
 }

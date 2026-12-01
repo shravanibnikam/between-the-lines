@@ -16,6 +16,10 @@ pub struct Imported {
 pub fn import_file(path: &Path) -> Result<Imported, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported book").replace(['_', '-'], " ");
+    // every reader below opens the path; a pipe or device would block or never end
+    if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("That isn't a file that can be imported.".into());
+    }
     let mut r = match ext.as_str() {
         "docx" => import_docx(path)?,
         "odt" => import_odt(path)?,
@@ -166,7 +170,12 @@ fn is_title_case(s: &str) -> bool {
 
 /// If a line looks like a chapter heading, its kind and title (title may be empty).
 pub fn classify_heading(line: &str) -> Option<(SectionKind, String)> {
-    let t = crate::markup::strip(line.trim());
+    // a heading is at most 80 letters; no markup brings a line this long down to that
+    let line = line.trim();
+    if line.len() > 1024 {
+        return None;
+    }
+    let t = crate::markup::strip(line);
     let t = t.trim();
     if t.is_empty() || t.chars().count() > 80 || t.ends_with(',') {
         return None;
@@ -444,6 +453,28 @@ const MAX_ENTRY: u64 = 64 * 1024 * 1024;
 const MAX_PARTS: u64 = 128 * 1024 * 1024;
 /// Footnote text after copying it for every reference to it.
 const MAX_NOTES: usize = 64 * 1024 * 1024;
+/// XML nested deeper than this is refused, so the walks up a node's ancestors stay short (real
+/// documents nest a few dozen levels).
+const MAX_DEPTH: u32 = 256;
+/// Nodes in one XML part. A very long novel (half a million words, 30,000 paragraphs of a few
+/// dozen nodes each) is about a million; 64 MB of tiny tags could be 16 million.
+const MAX_NODES: u32 = 4_000_000;
+
+/// Parse an XML part, refusing one with more than MAX_NODES nodes or nested deeper than MAX_DEPTH.
+fn parse_xml(xml: &str) -> Result<roxmltree::Document<'_>, String> {
+    let opt = roxmltree::ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() };
+    let x = roxmltree::Document::parse_with_options(xml, opt).map_err(|e| e.to_string())?;
+    // nodes come parents first, so one pass finds every node's depth from its parent's
+    let mut depth = vec![0u32; x.descendants().count()];
+    for n in x.descendants() {
+        let d = n.parent().map_or(0, |p| depth[p.id().get_usize()] + 1);
+        if d > MAX_DEPTH {
+            return Err("it is nested too deeply".into());
+        }
+        depth[n.id().get_usize()] = d;
+    }
+    Ok(x)
+}
 
 /// A zip entry as text: `Ok(None)` when it's missing or isn't text, an error when it's over 64 MB
 /// or over what's left of `budget` (which it uses up).
@@ -522,7 +553,7 @@ pub fn import_docx(path: &Path) -> Result<Imported, String> {
     let mut note_text: HashMap<String, String> = HashMap::new();
     for (part, prefix) in [("word/footnotes.xml", ""), ("word/endnotes.xml", "e")] {
         let xml = zip_text(&mut ar, part, &mut budget)?.unwrap_or_default();
-        if let Ok(x) = roxmltree::Document::parse(&xml) {
+        if let Ok(x) = parse_xml(&xml) {
             // separators carry a w:type; real notes don't
             for n in x.descendants().filter(|n| matches!(n.tag_name().name(), "footnote" | "endnote") && attr(n, "type").is_none()) {
                 let paras = n.children().filter(|c| c.tag_name().name() == "p");
@@ -536,7 +567,7 @@ pub fn import_docx(path: &Path) -> Result<Imported, String> {
     let mut refs: Vec<String> = Vec::new();
     // style id -> (name, bold, italic)
     let mut style_names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    if let Ok(sx) = roxmltree::Document::parse(&styles) {
+    if let Ok(sx) = parse_xml(&styles) {
         for s in sx.descendants().filter(|n| n.tag_name().name() == "style") {
             if let Some(id) = attr(&s, "styleId") {
                 let name = s.children().find(|c| c.tag_name().name() == "name").and_then(|c| attr(&c, "val")).unwrap_or(id);
@@ -545,7 +576,7 @@ pub fn import_docx(path: &Path) -> Result<Imported, String> {
         }
     }
     let (mut title, mut author) = (None, None);
-    if let Ok(cx) = roxmltree::Document::parse(&core) {
+    if let Ok(cx) = parse_xml(&core) {
         for n in cx.descendants() {
             match n.tag_name().name() {
                 "title" => title = n.text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
@@ -554,7 +585,7 @@ pub fn import_docx(path: &Path) -> Result<Imported, String> {
             }
         }
     }
-    let x = roxmltree::Document::parse(&doc).map_err(|e| format!("The Word document couldn't be read: {e}"))?;
+    let x = parse_xml(&doc).map_err(|e| format!("The Word document couldn't be read: {e}"))?;
     let body = x.descendants().find(|n| n.tag_name().name() == "body").ok_or("The Word document has no body.")?;
     struct P {
         text: String,
@@ -731,7 +762,7 @@ pub fn import_odt(path: &Path) -> Result<Imported, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut ar = zip::ZipArchive::new(file).map_err(|_| "That doesn't look like an OpenDocument file.".to_string())?;
     let content = zip_text(&mut ar, "content.xml", &mut { MAX_PARTS })?.ok_or("The document has no text part.")?;
-    let x = roxmltree::Document::parse(&content).map_err(|e| format!("The document couldn't be read: {e}"))?;
+    let x = parse_xml(&content).map_err(|e| format!("The document couldn't be read: {e}"))?;
     // automatic styles: name -> (bold, italic)
     let mut fmt: std::collections::HashMap<String, (bool, bool)> = std::collections::HashMap::new();
     for s in x.descendants().filter(|n| n.tag_name().name() == "style") {
@@ -846,6 +877,8 @@ mod tests {
         assert!(classify_heading("Prologue").map(|h| h.0 == SectionKind::Prologue).unwrap_or(false));
         assert!(classify_heading("Chapter and verse were quoted at length by her.").is_none());
         assert!(classify_heading("XII").is_some());
+        assert!(classify_heading(&format!("  **Chapter 3**{}", " ".repeat(2000))).is_some());
+        assert!(classify_heading(&"*a* ".repeat(100_000)).is_none());
     }
     #[test]
     fn docx_import() {
@@ -1016,12 +1049,27 @@ mod tests {
     #[test]
     fn odt_deep_nesting_does_not_overflow_the_stack() {
         let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"";
-        let deep = format!("{}deep{}", "<text:span>".repeat(100_000), "</text:span>".repeat(100_000));
-        let c = format!("<office:document-content {ns}><office:body><office:text><text:p>Shallow words.</text:p><text:p>{deep}</text:p></office:text></office:body></office:document-content>");
-        let path = zip_file("deep.odt", &[("content.xml", &c)]);
-        // the default 2 MB test-thread stack is what an unbounded walk would overflow
+        let odt = |levels: usize| {
+            let deep = format!("{}deep{}", "<text:span>".repeat(levels), "</text:span>".repeat(levels));
+            let c = format!("<office:document-content {ns}><office:body><office:text><text:p>Shallow words.</text:p><text:p>{deep}</text:p></office:text></office:body></office:document-content>");
+            zip_file(&format!("deep-{levels}.odt"), &[("content.xml", &c)])
+        };
+        // under the depth limit, collect's own cap keeps the recursion short
+        let path = odt(200);
         let r = std::thread::spawn(move || import_file(&path)).join().unwrap().unwrap();
         assert!(r.sections[0].text.contains("Shallow words."), "{}", r.sections[0].text);
+        // far deeper is refused before any walk (the default 2 MB test-thread stack is what an
+        // unbounded one would overflow)
+        let path = odt(100_000);
+        let e = std::thread::spawn(move || import_file(&path)).join().unwrap().err().unwrap();
+        assert!(e.contains("nested too deeply"), "{e}");
+    }
+
+    #[test]
+    fn docx_deep_nesting_is_refused() {
+        let doc = format!("<w:document {W}><w:body>{}{}{}</w:body></w:document>", "<w:x>".repeat(100_000), wp("", "Deep"), "</w:x>".repeat(100_000));
+        let e = import_file(&zip_file("deep.docx", &[("word/document.xml", &doc)])).err().unwrap();
+        assert!(e.contains("nested too deeply"), "{e}");
     }
 
     #[test]
