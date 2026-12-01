@@ -19,7 +19,7 @@ pub fn import_file(path: &Path) -> Result<Imported, String> {
     let mut r = match ext.as_str() {
         "docx" => import_docx(path)?,
         "odt" => import_odt(path)?,
-        "md" | "markdown" | "txt" | "text" | "" => {
+        "md" | "markdown" | "txt" | "text" => {
             let (text, latin1) = read_text(path)?;
             let mut r = if matches!(ext.as_str(), "md" | "markdown") { import_markdown(&text) } else { import_text(&text) };
             if latin1 {
@@ -751,7 +751,12 @@ pub fn import_odt(path: &Path) -> Result<Imported, String> {
     let mut has_headings = false;
     let mut note_texts: Vec<String> = Vec::new();
     /// A paragraph's runs; a note becomes `[^n]` and its text goes in `texts` (n counts them).
-    fn collect(n: roxmltree::Node, fmt: &HashMap<String, (bool, bool)>, style: (bool, bool), out: &mut Vec<(String, bool, bool)>, texts: &mut Vec<String>) {
+    /// `depth` bounds the recursion: a crafted file nesting spans thousands deep would otherwise
+    /// overflow the stack and abort the app (real documents nest a handful of levels).
+    fn collect(n: roxmltree::Node, fmt: &HashMap<String, (bool, bool)>, style: (bool, bool), out: &mut Vec<(String, bool, bool)>, texts: &mut Vec<String>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
         for c in n.children() {
             if c.is_text() {
                 out.push((c.text().unwrap_or("").to_string(), style.0, style.1));
@@ -760,18 +765,18 @@ pub fn import_odt(path: &Path) -> Result<Imported, String> {
             match c.tag_name().name() {
                 "span" => {
                     let st = attr(&c, "style-name").and_then(|s| fmt.get(s)).copied().unwrap_or(style);
-                    collect(c, fmt, (st.0 || style.0, st.1 || style.1), out, texts);
+                    collect(c, fmt, (st.0 || style.0, st.1 || style.1), out, texts, depth + 1);
                 }
                 "s" => out.push((" ".repeat(attr(&c, "c").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).min(64)), style.0, style.1)),
                 "tab" | "line-break" => out.push((" ".into(), style.0, style.1)),
-                "a" => collect(c, fmt, style, out, texts),
+                "a" => collect(c, fmt, style, out, texts, depth + 1),
                 "note" => {
                     let body = c.children().filter(|b| b.tag_name().name() == "note-body").flat_map(|b| b.children());
                     let text: Vec<String> = body
                         .filter(|p| matches!(p.tag_name().name(), "p" | "h"))
                         .map(|p| {
                             let mut runs = Vec::new();
-                            collect(p, fmt, (false, false), &mut runs, &mut Vec::new());
+                            collect(p, fmt, (false, false), &mut runs, &mut Vec::new(), depth + 1);
                             merge_runs(runs).trim().to_string()
                         })
                         .filter(|t| !t.is_empty())
@@ -795,7 +800,7 @@ pub fn import_odt(path: &Path) -> Result<Imported, String> {
         }
         let base = attr(&n, "style-name").and_then(|s| fmt.get(s)).copied().unwrap_or((false, false));
         let mut runs = Vec::new();
-        collect(n, &fmt, base, &mut runs, &mut note_texts);
+        collect(n, &fmt, base, &mut runs, &mut note_texts, 0);
         let text = merge_runs(runs).trim().to_string();
         if text.is_empty() {
             continue;
@@ -1006,6 +1011,17 @@ mod tests {
         let big = format!("<w:document {W}><w:body>{}</w:body></w:document>", " ".repeat(65 * 1024 * 1024));
         let e = import_file(&zip_file("bomb.docx", &[("word/document.xml", &big)])).err().unwrap();
         assert!(e.contains("too large"), "{e}");
+    }
+
+    #[test]
+    fn odt_deep_nesting_does_not_overflow_the_stack() {
+        let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"";
+        let deep = format!("{}deep{}", "<text:span>".repeat(100_000), "</text:span>".repeat(100_000));
+        let c = format!("<office:document-content {ns}><office:body><office:text><text:p>Shallow words.</text:p><text:p>{deep}</text:p></office:text></office:body></office:document-content>");
+        let path = zip_file("deep.odt", &[("content.xml", &c)]);
+        // the default 2 MB test-thread stack is what an unbounded walk would overflow
+        let r = std::thread::spawn(move || import_file(&path)).join().unwrap().unwrap();
+        assert!(r.sections[0].text.contains("Shallow words."), "{}", r.sections[0].text);
     }
 
     #[test]

@@ -611,6 +611,16 @@ mod tests {
     }
 
     #[test]
+    fn drop_cap_never_swallows_a_leading_footnote() {
+        let b = one_chapter("[^a] A paragraph that opens on its note and runs long enough to wrap onto more lines.\n[^a]: Zanzibar footnote.");
+        assert!(b.style.drop_cap);
+        let d = typeset(&b, Opts::default());
+        let p = &d.pages[d.page_of(Area::Body, 0).unwrap()];
+        let all: Vec<String> = texts(p).iter().map(|t| t.3.clone()).collect();
+        assert!(all.iter().any(|t| t.contains("Zanzibar")), "the footnote went missing: {all:?}");
+    }
+
+    #[test]
     fn drop_cap_skipped_when_wider_than_half_the_column() {
         let mut b = one_chapter("Wide letters make wide caps, and this paragraph is long enough to wrap a few times over.");
         b.print.trim_w_in = 3.0;

@@ -530,6 +530,9 @@ fn end_to_end() {
     std::fs::write(&blank, "").unwrap();
     err(&api, "book_import", json!({ "path": blank })); // nothing to import
     err(&api, "book_import", json!({ "path": tmp.join("missing.md") }));
+    let bare = tmp.join("id_rsa"); // no extension: not imported as text
+    std::fs::write(&bare, "secret key material").unwrap();
+    err(&api, "book_import", json!({ "path": bare }));
     let weird = tmp.join("data.xyz");
     std::fs::write(&weird, "hello").unwrap();
     err(&api, "book_import", json!({ "path": weird }));
@@ -587,7 +590,9 @@ fn end_to_end() {
 
     // ---- delete ----
     let before = ok(&api, "library_list", json!({})).as_array().unwrap().len();
+    let last = ok(&api, "book_load", json!({ "id": id }));
     ok(&api, "book_delete", json!({ "id": id }));
+    err(&api, "book_save", json!({ "book": last })); // a late autosave must not resurrect it
     assert_eq!(ok(&api, "library_list", json!({})).as_array().unwrap().len(), before - 1);
     assert!(!storage::book_dir(&id).exists());
     err(&api, "book_load", json!({ "id": id }));

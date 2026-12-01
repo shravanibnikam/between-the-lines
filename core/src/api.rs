@@ -328,6 +328,10 @@ impl Api {
             "book_save" => {
                 let mut b: Book = arg(a, "book")?;
                 check_id(&b.id)?;
+                // a late autosave must not bring back a book that was just deleted
+                if !storage::book_dir(&b.id).join("book.json").exists() {
+                    return Err("That book wasn't found. It may have been deleted.".into());
+                }
                 record_stats(&mut b);
                 b.modified = now_secs();
                 storage::save(&b)?;

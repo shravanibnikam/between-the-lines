@@ -4,11 +4,11 @@ import { Sidebar } from '@/components/shell/Sidebar'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Bookshelf } from '@/screens/Bookshelf'
-import { Write } from '@/screens/Write'
 import { useStore } from '@/state/context'
 import { StoreProvider } from '@/state/store'
 
 // Screens that aren't the first thing you see load on first visit, so start-up parses less code.
+const Write = lazy(() => import('@/screens/Write').then((m) => ({ default: m.Write })))
 const Design = lazy(() => import('@/screens/Design').then((m) => ({ default: m.Design })))
 const Details = lazy(() => import('@/screens/Details').then((m) => ({ default: m.Details })))
 const Export = lazy(() => import('@/screens/Export').then((m) => ({ default: m.Export })))

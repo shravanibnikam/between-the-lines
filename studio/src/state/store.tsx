@@ -41,9 +41,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const dirtyRef = useRef(false)
   const inFlight = useRef<Promise<boolean> | null>(null)
   const flushers = useRef(new Set<() => void>())
-  useEffect(() => {
-    revRef.current = rev
-  }, [rev])
+  // revRef moves with rev synchronously, so saveNow never reads a stale revision.
+  const bumpRev = () => {
+    revRef.current += 1
+    setRev(revRef.current)
+  }
   const putBook = (b: Book | null) => {
     bookRef.current = b
     setBook(b)
@@ -80,7 +82,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             setSelection(firstSelection(b))
             setScreen((q.get('screen') as Screen) || 'write')
             setFocus(q.get('focus') === '1')
-            setRev((r) => r + 1)
+            bumpRev()
           }
         }
       } catch (e) {
@@ -103,7 +105,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     settingsDirty.current = false
     const p = api
       .settingsSet(settingsRef.current)
-      .catch(() => {})
+      .catch(() => {
+        settingsDirty.current = true // retried by the next change or by the close flush
+      })
       .finally(() => {
         settingsWrite.current = null
       })
@@ -169,10 +173,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(t)
   }, [rev, saveNow])
 
+  // After a failed save, try again in 5 s (an edit restarts the cycle through `rev`).
+  useEffect(() => {
+    if (saveState !== 'error') return
+    const t = setTimeout(() => void saveNow(), 5000)
+    return () => clearTimeout(t)
+  }, [saveState, saveNow])
+
   const markChanged = () => {
     dirtyRef.current = true
     setSaveState('dirty')
-    setRev((r) => r + 1)
+    bumpRev()
   }
 
   // Computed from bookRef so a flush right before a save is already in what gets saved.
@@ -208,7 +219,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSelection(firstSelection(b))
       setScreen(to)
       setSaveState('saved')
-      setRev((r) => r + 1)
+      bumpRev()
       setSettings({ last_book: b.id })
     },
     [saveNow, setSettings],
@@ -221,7 +232,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     putBook(null)
     setFocus(false)
-    await refreshLibrary()
+    await refreshLibrary().catch(() => {}) // the shelf refreshes next time it's opened
     return true
   }, [saveNow, refreshLibrary])
 
@@ -249,10 +260,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return () => window.removeEventListener('beforeunload', onUnload)
     }
     let unlisten: (() => void) | undefined
+    let cancelled = false
     ;(async () => {
       const { getCurrentWindow } = await import('@tauri-apps/api/window')
       const win = getCurrentWindow()
-      unlisten = await win.onCloseRequested(async (e) => {
+      const un = await win.onCloseRequested(async (e) => {
         flushEdits()
         if (!dirtyRef.current && !settingsDirty.current && !settingsWrite.current) return
         e.preventDefault()
@@ -260,8 +272,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (await saveNow()) await win.destroy()
         else toast.error(SAVE_FAILED, { action: { label: 'Close anyway', onClick: () => void win.destroy() } })
       })
+      if (cancelled) un()
+      else unlisten = un
     })()
-    return () => unlisten?.()
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
   }, [saveNow, flushEdits, writeSettings])
 
   const select = useCallback((a: Area, index: number) => setSelection({ area: a, index }), [])

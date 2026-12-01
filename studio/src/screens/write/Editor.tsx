@@ -300,15 +300,17 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
   }, [titleFocus])
 
   // ---- spelling popover -----------------------------------------------------------------
-  const [spell, setSpell] = useState<{ word: string; from: number } | null>(null)
+  const [spell, setSpell] = useState<{ word: string; from: number; keyboard: boolean } | null>(null)
   const anchor = useRef<{ getBoundingClientRect: () => DOMRect } | null>(null)
-  const openSpell = (target: EventTarget, prevent: () => void) => {
+  const viaKeyboard = useRef(false) // keyboard-opened: focus goes into the menu, and back to the text on close
+  const openSpell = (target: EventTarget, prevent: () => void, keyboard = false) => {
     const el = (target as HTMLElement).closest?.('.spell-error') as HTMLElement | null
     if (!el || !editor) return
     prevent()
     const rect = el.getBoundingClientRect()
     anchor.current = { getBoundingClientRect: () => rect }
-    setSpell({ word: el.dataset.word ?? el.textContent ?? '', from: editor.view.posAtDOM(el, 0) })
+    setSpell({ word: el.dataset.word ?? el.textContent ?? '', from: editor.view.posAtDOM(el, 0), keyboard })
+    viaKeyboard.current = keyboard
   }
   const replaceWord = (to: string) => {
     if (!editor || !spell) return
@@ -419,6 +421,16 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
                   style={{ fontFamily: bodyFont, fontSize: settings.editor_size, lineHeight: 1.6, ['--bb-heading' as string]: headingFont }}
                   onClick={(e) => openSpell(e.target, () => {})}
                   onContextMenu={(e) => openSpell(e.target, () => e.preventDefault())}
+                  onKeyDown={(e) => {
+                    if (!editor || !(e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) return
+                    // the misspelled word under the caret (or just before it, when it's at the word's end)
+                    const head = editor.state.selection.head
+                    for (const pos of [head, head - 1]) {
+                      const n = editor.view.domAtPos(pos).node
+                      const el = n.nodeType === 1 ? (n as HTMLElement) : n.parentElement
+                      if (el?.closest('.spell-error')) return openSpell(el, () => e.preventDefault(), true)
+                    }
+                  }}
                 >
                   <EditorContent editor={editor} />
                   <EmptyHint editor={editor} />
@@ -437,8 +449,13 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
 
       <Popover open={!!spell} onOpenChange={(o) => !o && setSpell(null)}>
         <PopoverAnchor virtualRef={anchor} />
-        <PopoverContent align="start" className="w-60 gap-1 p-1.5" onOpenAutoFocus={(e) => e.preventDefault()}>
-          {spell && <SpellMenu word={spell.word} onReplace={replaceWord} onAdd={() => { onAddWord(spell.word); setSpell(null) }} onIgnore={() => { onIgnoreWord(spell.word); setSpell(null) }} />}
+        <PopoverContent align="start" className="w-60 gap-1 p-1.5" onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => {
+            if (!viaKeyboard.current) return
+            e.preventDefault()
+            editor?.commands.focus()
+          }}>
+          {spell && <SpellMenu word={spell.word} onReplace={replaceWord} autoFocus={spell.keyboard} onAdd={() => { onAddWord(spell.word); setSpell(null) }} onIgnore={() => { onIgnoreWord(spell.word); setSpell(null) }} />}
         </PopoverContent>
       </Popover>
     </div>
@@ -451,7 +468,8 @@ function EmptyHint({ editor }: { editor: Editor | null }) {
   return <p className="pointer-events-none absolute top-0 left-0 text-muted-foreground/80" aria-hidden>Start writing…</p>
 }
 
-function SpellMenu({ word, onReplace, onAdd, onIgnore }: { word: string; onReplace: (w: string) => void; onAdd: () => void; onIgnore: () => void }) {
+function SpellMenu({ word, onReplace, onAdd, onIgnore, autoFocus }: { word: string; onReplace: (w: string) => void; onAdd: () => void; onIgnore: () => void; autoFocus: boolean }) {
+  const menu = useRef<HTMLDivElement>(null)
   const [sugs, setSugs] = useState<string[] | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -461,9 +479,20 @@ function SpellMenu({ word, onReplace, onAdd, onIgnore }: { word: string; onRepla
       live = false
     }
   }, [word])
+  // keyboard-opened: once the suggestions are in, the first one takes focus
+  useEffect(() => {
+    if (autoFocus && (sugs !== null || failed)) menu.current?.querySelector('button')?.focus()
+  }, [autoFocus, sugs, failed])
+  const move = (e: React.KeyboardEvent) => {
+    const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+    if (!d) return
+    e.preventDefault()
+    const items = [...menu.current!.querySelectorAll('button')]
+    items[(items.indexOf(document.activeElement as HTMLButtonElement) + d + items.length) % items.length]?.focus()
+  }
   const item = 'flex h-8 w-full items-center rounded-md px-2 text-left text-[14px] hover:bg-raised focus-visible:bg-raised'
   return (
-    <div className="flex flex-col" role="menu" aria-label={`Spelling of ${word}`}>
+    <div ref={menu} onKeyDown={move} className="flex flex-col" role="menu" aria-label={`Spelling of ${word}`}>
       {sugs === null && !failed && <div className="flex flex-col gap-2 p-2"><Bar className="h-4 w-24" /><Bar className="h-4 w-20" /></div>}
       {failed && <p className="px-2 py-1.5 text-[13px] text-muted-foreground">Couldn't load suggestions.</p>}
       {sugs?.length === 0 && <p className="px-2 py-1.5 text-[13px] text-muted-foreground">No suggestions for “{word}”.</p>}
