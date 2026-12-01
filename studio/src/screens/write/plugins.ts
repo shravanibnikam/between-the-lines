@@ -2,7 +2,7 @@
 // holding the caret (kept bright when "Dim" is on).
 import { Extension } from '@tiptap/core'
 import type { Node as PMNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
 export const spellKey = new PluginKey<DecorationSet>('spell')
@@ -25,23 +25,50 @@ export function wordSpans(text: string): [number, number][] {
   return out
 }
 
+/** Underlines for one textblock at `pos` (its text holds only text, so offsets are document offsets). */
+function blockDecorations(node: PMNode, pos: number, words: Set<string>): Decoration[] {
+  const text = node.textContent
+  const decos: Decoration[] = []
+  for (const [s, e] of wordSpans(text)) {
+    const w = text.slice(s, e)
+    if (words.has(w)) decos.push(Decoration.inline(pos + 1 + s, pos + 1 + e, { class: 'spell-error', 'data-word': w }))
+  }
+  return decos
+}
+
 function spellDecorations(doc: PMNode, words: Set<string>): DecorationSet {
   if (!words.size) return DecorationSet.empty
   const decos: Decoration[] = []
   doc.descendants((node, pos) => {
     if (!node.isTextblock) return true
-    // Textblocks here hold only text, so offsets in textContent are document offsets.
-    const text = node.textContent
-    for (const [s, e] of wordSpans(text)) {
-      const w = text.slice(s, e)
-      if (words.has(w)) decos.push(Decoration.inline(pos + 1 + s, pos + 1 + e, { class: 'spell-error', 'data-word': w }))
-    }
+    decos.push(...blockDecorations(node, pos, words))
     return false
   })
   return DecorationSet.create(doc, decos)
 }
 
-/** `words()` is read whenever the doc changes or a transaction carries the spellKey meta. */
+/** The spell state after `tr`: a new word list rescans the doc; an edit moves the underlines and
+ * rescans only the paragraphs it touched, so typing costs one paragraph, not the whole chapter. */
+export function nextSpellState(tr: Transaction, old: DecorationSet, words: Set<string>): DecorationSet {
+  if (tr.getMeta(spellKey)) return spellDecorations(tr.doc, words)
+  if (!tr.docChanged) return old
+  let set = old.map(tr.mapping, tr.doc)
+  const size = tr.doc.content.size
+  tr.mapping.maps.forEach((m, i) => {
+    const rest = tr.mapping.slice(i + 1)
+    m.forEach((_a, _b, from, to) => {
+      // one position either side, so an edit at a paragraph's edge still finds that paragraph
+      tr.doc.nodesBetween(Math.max(0, rest.map(from, -1) - 1), Math.min(size, rest.map(to, 1) + 1), (node, pos) => {
+        if (!node.isTextblock) return true
+        set = set.remove(set.find(pos, pos + node.nodeSize)).add(tr.doc, blockDecorations(node, pos, words))
+        return false
+      })
+    })
+  })
+  return set
+}
+
+/** `words()` is read at init, on the spellKey meta (full rescan) and on edits (edited paragraphs only). */
 export const WriteDecorations = Extension.create<{ words: () => Set<string> }>({
   name: 'writeDecorations',
   addOptions: () => ({ words: () => new Set<string>() }),
@@ -52,7 +79,7 @@ export const WriteDecorations = Extension.create<{ words: () => Set<string> }>({
         key: spellKey,
         state: {
           init: (_, s) => spellDecorations(s.doc, words()),
-          apply: (tr, old, _, s) => (tr.docChanged || tr.getMeta(spellKey) ? spellDecorations(s.doc, words()) : old),
+          apply: (tr, old) => nextSpellState(tr, old, words()),
         },
         props: { decorations: (s) => spellKey.getState(s) },
       }),

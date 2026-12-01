@@ -1,6 +1,6 @@
 // The right column of the Write screen: this chapter's settings, where it lands in print,
 // today's progress, spelling and snapshots.
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Bar } from '@/components/kit'
 import { PageView } from '@/components/PageView'
@@ -104,7 +104,7 @@ const MAX_THUMBS = 6
 function PrintBlock({ area, index, chapter }: { area: Area; index: number; chapter: boolean }) {
   const { book, setScreen } = useStore()
   const [on, setOn] = useState(true)
-  const L = useLayout('print', 1, on)
+  const L = useLayout('print', 1, on, 1800) // the whole book is typeset: wait for a longer pause in typing
   const doc = L.doc
   const aspect = `${book!.print.trim_w_in} / ${book!.print.trim_h_in}`
   const retry = () => {
@@ -194,7 +194,7 @@ function TodayBlock() {
   const today = wordsToday(b)
   const goal = Math.max(1, b.goals.daily_words)
   const days = streak(b.stats.days, goal)
-  const total = b.body.reduce((n, s) => n + countWords(s.text), 0)
+  const total = useMemo(() => b.body.reduce((n, s) => n + countWords(s.text), 0), [b.body])
   const target = Math.max(1, b.goals.book_words)
   return (
     <Block title="Today" aside={days > 0 ? <span className="num text-[13px] text-muted-foreground">{days}-day streak</span> : undefined}>

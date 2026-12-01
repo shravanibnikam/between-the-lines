@@ -30,6 +30,19 @@ export function area(b: Book, a: Area): Section[] {
   return a === 'Front' ? b.front : a === 'Body' ? b.body : b.back
 }
 
+/** Sets one section's text when it still holds `base`, copying only the book, that area's array and the section (the rest is shared). Returns `b` itself when nothing matches. */
+export function withSectionText(b: Book, id: string, base: string, text: string): Book {
+  for (const k of ['front', 'body', 'back'] as const) {
+    const i = b[k].findIndex((s) => s.id === id)
+    if (i < 0) continue
+    if (b[k][i].text !== base) return b
+    const list = b[k].slice()
+    list[i] = { ...list[i], text }
+    return { ...b, [k]: list }
+  }
+  return b
+}
+
 export function findSection(b: Book, id: string): Section | undefined {
   return b.front.find((s) => s.id === id) ?? b.body.find((s) => s.id === id) ?? b.back.find((s) => s.id === id)
 }

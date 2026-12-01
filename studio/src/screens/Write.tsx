@@ -1,6 +1,6 @@
 // The Write screen: outline | the chapter on a page | inspector. "What am I writing now?"
 import { PanelRight } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { api } from '@/lib/api'
@@ -66,8 +66,8 @@ export function Write() {
   const [ignored, setIgnored] = useState<string[]>(() => [...sessionIgnored])
   const enabled = b.spelling.enabled
   const text = section && hasBody(section.kind) ? section.text : null
-  const worldNames = b.world.flatMap((e) => `${e.name} ${e.aliases}`.split(/[\s,]+/)).map((w) => w.replace(edgePunct, '')).filter(Boolean)
-  const extraKey = [...b.spelling.personal, ...ignored, ...worldNames].join('\n')
+  const worldNames = useMemo(() => b.world.flatMap((e) => `${e.name} ${e.aliases}`.split(/[\s,]+/)).map((w) => w.replace(edgePunct, '')).filter(Boolean), [b.world])
+  const extraKey = useMemo(() => [...b.spelling.personal, ...ignored, ...worldNames].join('\n'), [b.spelling.personal, ignored, worldNames])
   const [spell, setSpell] = useState<{ id: string; words: string[] } | null>(null)
   const [spellErr, setSpellErr] = useState(false)
   const [spellTry, setSpellTry] = useState(0)

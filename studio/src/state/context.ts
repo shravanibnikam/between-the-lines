@@ -22,6 +22,8 @@ export interface Store {
   selection: Selection
   select: (area: Area, index: number) => void
   updateBook: (fn: (draft: Book) => void) => void
+  /** Hot path for editor flushes: like updateBook, but copies only the path it changes. */
+  updateSectionText: (bookId: string | null, id: string, base: string, text: string) => void
   /** Swap in a whole book (snapshot restore, theme applied by the core…); marks it unsaved. */
   replaceBook: (b: Book) => void
   /** Saves the current book first; on a failed save or load it toasts and changes nothing. */
