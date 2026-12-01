@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "bookbinder-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "dirs",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "bookbinder-studio"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bookbinder-core",
  "serde",
