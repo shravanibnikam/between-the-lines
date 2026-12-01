@@ -194,7 +194,8 @@ pub fn save(book: &Book) -> Result<PathBuf, String> {
         return Err("This book is too large to save.".into());
     }
     let tmp = write_tmp(&path, json.as_bytes())?;
-    if let Ok(cur) = read_file(&path) {
+    // keep the previous copy only if it parses, so a corrupt file never replaces a good backup
+    if let Some(cur) = read_file(&path).ok().filter(|c| serde_json::from_slice::<Book>(c).is_ok()) {
         let _ = write_atomic(&dir.join("book.json.bak"), &cur);
     }
     std::fs::rename(&tmp, &path).map_err(|e| {
@@ -228,6 +229,9 @@ pub fn save_snapshot(book: &Book, name: &str) -> Result<(), String> {
     let file = format!("{when}-{}.json", crate::model::new_id());
     let dir = snapshots_dir(&book.id)?;
     let json = serde_json::to_string(book).map_err(|e| e.to_string())?;
+    // ponytail: one process-wide lock; index.json is read-modify-write, so concurrent snapshots would drop entries
+    static INDEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = snapshots(&book.id); // before the new file exists, so re-indexing doesn't list it twice
     write_atomic(&dir.join(&file), json.as_bytes())?;
     list.push(Snapshot { file, name: name.to_string(), when, words: book.word_count() });
@@ -380,6 +384,19 @@ pub(crate) mod tests {
         let mut b = Book { id: id.into(), ..Default::default() };
         b.meta.title = title.into();
         b
+    }
+
+    #[test]
+    fn corrupt_book_never_replaces_a_good_backup() {
+        setup();
+        let b = book("bak-book", "Good");
+        let p = save(&b).unwrap();
+        save(&b).unwrap(); // .bak now holds "Good"
+        std::fs::write(&p, "{ not json").unwrap();
+        assert_eq!(load(&p).unwrap().meta.title, "Good"); // falls back to .bak
+        save(&book("bak-book", "Next")).unwrap();
+        let bak = std::fs::read(library_dir().join("bak-book").join("book.json.bak")).unwrap();
+        assert_eq!(serde_json::from_slice::<Book>(&bak).unwrap().meta.title, "Good");
     }
 
     #[test]

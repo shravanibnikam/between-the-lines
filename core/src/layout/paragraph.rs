@@ -29,7 +29,8 @@ impl<'a> Typesetter<'a> {
         let dc_lines = self.st.drop_cap_lines.clamp(2, 5) as usize;
         // the cap's whole zone (and two lines at least) must fit on one page
         let dc_room = dc_lines.max(2);
-        if drop_cap && self.text_bottom() - self.top >= dc_room as f32 * self.leading {
+        // (not when the paragraph opens on a footnote number: the cap would swallow the reference)
+        if drop_cap && words[0].runs[0].note.is_none() && self.text_bottom() - self.top >= dc_room as f32 * self.leading {
             let first_run = words[0].runs[0].clone();
             let mut chars = first_run.text.chars();
             let mut cap = String::new();

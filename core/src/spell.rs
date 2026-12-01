@@ -120,6 +120,10 @@ pub fn misspelled_norm(word: &str, extra: &[String]) -> bool {
 /// Up to `n` suggestions for a word (cached).
 pub fn suggest(word: &str, n: usize) -> Vec<String> {
     let w = word.replace('’', "'");
+    // suggesting holds the global lock; a huge "word" would stall every other spell check
+    if w.chars().count() > 40 {
+        return Vec::new();
+    }
     let Some(s) = ready() else { return Vec::new() };
     let Ok(mut s) = s.lock() else { return Vec::new() };
     if let Some(v) = s.suggestions.get(&w) {
