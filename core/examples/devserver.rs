@@ -22,6 +22,11 @@ const ALLOWED_HOSTS: [&str; 2] = ["127.0.0.1:1421", "localhost:1421"];
 /// Largest request body (a book with images can be several MB).
 const MAX_BODY: u64 = 64 << 20;
 
+/// Constant-time token comparison.
+fn token_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 fn handle(api: &Api, token: &str, mut req: Request) {
     let host = req.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_owned());
     if !host.as_deref().is_some_and(|h| ALLOWED_HOSTS.contains(&h)) {
@@ -53,7 +58,7 @@ fn handle(api: &Api, token: &str, mut req: Request) {
             (413, serde_json::json!("Request too large"))
         } else {
             match serde_json::from_str::<serde_json::Value>(&s) {
-                Ok(v) if v.get("token").and_then(|t| t.as_str()) != Some(token) => (403, serde_json::json!("Bad token")),
+                Ok(v) if !token_eq(v.get("token").and_then(|t| t.as_str()).unwrap_or(""), token) => (403, serde_json::json!("Bad token")),
                 Ok(v) => {
                     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
                     let args = v.get("args").cloned().unwrap_or(serde_json::json!({}));
