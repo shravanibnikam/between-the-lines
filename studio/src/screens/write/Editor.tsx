@@ -21,7 +21,7 @@ import { fontStack } from '@/lib/fonts'
 import type { Area, Section } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { useStore } from '@/state/context'
-import { playRelease, playStroke, preloadSounds, strokeFor } from './keysound'
+import { playStroke, preloadSounds, strokeFor } from './keysound'
 import { fromBlocks, toLines } from './markup'
 import { spellKey, WriteDecorations } from './plugins'
 
@@ -240,7 +240,7 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
     }
   }, [editor, typewriter, carriage])
 
-  // Typewriter sounds: each key typed in the text makes its own sound, going down and coming up.
+  // Typewriter sounds: each key typed in the text makes its own sound as it goes down.
   const sound = typewriter && settings.typewriter_sound
   useEffect(() => {
     if (!editor || !sound) return
@@ -250,13 +250,8 @@ export function EditorColumn({ section, area, index, misspelled, onAddWord, onIg
       const s = strokeFor(e)
       if (s && editor.isEditable) playStroke(s, e.code, e.key)
     }
-    const onUp = (e: KeyboardEvent) => playRelease(e.code)
     dom.addEventListener('keydown', onDown)
-    dom.addEventListener('keyup', onUp)
-    return () => {
-      dom.removeEventListener('keydown', onDown)
-      dom.removeEventListener('keyup', onUp)
-    }
+    return () => dom.removeEventListener('keydown', onDown)
   }, [editor, sound])
 
   // Carriage: slide the text so the caret sits mid-screen on the rail; typing hides the toolbar.

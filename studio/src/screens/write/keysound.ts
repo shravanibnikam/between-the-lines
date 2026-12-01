@@ -1,6 +1,9 @@
 // Typewriter key sounds, played from recordings of a real mechanical typewriter (sounds/README.md).
 // Each kind of key plays its own part of the machine, and every physical key keeps its own strike
 // and pitch, taken from its code, so the same key always sounds like itself.
+// Played raw, the recordings sound like gunshots: the strikes are a bright crack (most energy above
+// 3 kHz) and the key-up sounds are mostly desk thump below 300 Hz. So keys play no key-up sound, each
+// sound is cut short with a fast fade, and everything goes through one filter chain (see `audio()`).
 
 export type Stroke = 'type' | 'space' | 'return' | 'back'
 
@@ -30,7 +33,7 @@ export function voice(code: string): { pitch: number; strike: number; release: n
 
 /** How hard the typebar lands: a capital shifts the whole type basket, small marks barely touch the paper. */
 export function weight(key: string): number {
-  if (key !== key.toLowerCase()) return 1.25
+  if (key !== key.toLowerCase()) return 1.1
   return ".,'`:;-".includes(key) ? 0.65 : 1
 }
 
@@ -56,8 +59,6 @@ let out: GainNode
 let sounds: AudioBuffer | null = null
 let loading: Promise<void> | null = null
 let idle: ReturnType<typeof setTimeout> | undefined
-/** Keys whose strike is waiting for its release. */
-const down = new Set<string>()
 
 /** Fetch and decode the recordings once, without opening the sound device. */
 export function preloadSounds() {
@@ -69,14 +70,26 @@ export function preloadSounds() {
     .catch(() => void (loading = null)) // try again on the next keystroke
 }
 
+/** A biquad filter. For lowpass and highpass, Web Audio reads `q` in dB: -3 is a plain roll-off. */
+function filter(c: BaseAudioContext, type: BiquadFilterType, freq: number, q = -3, gain = 0) {
+  const f = c.createBiquadFilter()
+  f.type = type
+  f.frequency.value = freq
+  f.Q.value = q
+  f.gain.value = gain
+  return f
+}
+
 function audio(): AudioContext | null {
   preloadSounds()
   if (!sounds || typeof AudioContext === 'undefined') return null
   if (!ctx) {
     ctx = new AudioContext({ latencyHint: 'interactive' })
     out = ctx.createGain()
-    out.gain.value = 0.7
-    out.connect(ctx.destination)
+    out.gain.value = 0.6
+    // cut the desk thump, give the clack its body, soften the crack
+    out.connect(filter(ctx, 'highpass', 200)).connect(filter(ctx, 'peaking', 900, 0.7, 5))
+      .connect(filter(ctx, 'lowpass', 4500)).connect(ctx.destination)
   }
   if (ctx.state === 'suspended') void ctx.resume()
   // let the sound device sleep while nobody types
@@ -85,14 +98,25 @@ function audio(): AudioContext | null {
   return ctx
 }
 
-function play(c: AudioContext, [start, length]: [number, number], at: number, rate: number, gain: number) {
+/** How a sound is cut short: full volume until `hold`, then a fast fade to 1% at `length` (seconds of recording). */
+type Cut = { length: number; hold: number }
+
+/** One sound from the sprite at `at`, played at `rate`, optionally cut short, with `highpass` thinning its thump first. */
+function play(c: AudioContext, [start, length]: [number, number], at: number, rate: number, gain: number, cut?: Cut, highpass?: number) {
   const s = c.createBufferSource()
   s.buffer = sounds
   s.playbackRate.value = rate
+  const len = cut ? Math.min(length, cut.length) : length
   const g = c.createGain()
-  g.gain.value = gain
-  s.connect(g).connect(out)
-  s.start(at, start, length)
+  g.gain.setValueAtTime(0, at)
+  g.gain.linearRampToValueAtTime(gain, at + 0.001 / rate) // 1 ms in, so a cut never clicks
+  if (cut) {
+    g.gain.setValueAtTime(gain, at + cut.hold / rate)
+    g.gain.exponentialRampToValueAtTime(gain * 0.01, at + len / rate)
+  }
+  const head: AudioNode = highpass ? s.connect(filter(c, 'highpass', highpass)) : s
+  head.connect(g).connect(out)
+  s.start(at, start, len)
 }
 
 /** Play the key going down: `code` is the physical key (KeyboardEvent.code), `key` what it typed. */
@@ -102,28 +126,18 @@ export function playStroke(stroke: Stroke, code: string, key: string) {
   const t = c.currentTime + 0.002
   const k = keyParts(code)
   switch (stroke) {
-    case 'type': // the typebar strikes the platen; the carriage steps on when the key comes up
-      play(c, k.strike, t, k.rate, weight(key))
-      down.add(code)
+    case 'type': // the typebar strikes the platen, a little lower than recorded for a fuller clack
+      play(c, k.strike, t, k.rate * 0.92, weight(key), { length: 0.1, hold: 0.02 })
       break
     case 'space': // the wide bar has no typebar: just the escapement letting the carriage on
-      play(c, k.release, t, 0.9, 1.5)
+      play(c, k.release, t, 1, 0.5, { length: 0.09, hold: 0.015 }, 400)
       break
     case 'back': // the carriage knocked back one space
-      play(c, k.release, t, 0.8, 1.3)
+      play(c, k.release, t, 0.95, 0.6, { length: 0.1, hold: 0.02 }, 350)
       break
     case 'return': // the margin bell, then the lever runs the carriage home
-      play(c, BELL, t, 1, 0.8)
-      play(c, RETURN, t + 0.1, 1, 1)
+      play(c, BELL, t, 1, 0.45)
+      play(c, RETURN, t + 0.1, 1, 0.7, undefined, 200)
       break
   }
-}
-
-/** Play the key coming back up, for a key whose strike played. */
-export function playRelease(code: string) {
-  if (!down.delete(code)) return
-  const c = audio()
-  if (!c) return
-  const k = keyParts(code)
-  play(c, k.release, c.currentTime + 0.002, k.rate, 0.8)
 }
