@@ -127,6 +127,7 @@ every chapter they appear in, and the spell checker always accepts them.
 - **Front and back matter:** title page, copyright, dedication, epigraph, contents, foreword, prologue, parts, epilogue, acknowledgements, about the author, also by, and custom sections.
 - **Snapshots** of the whole book, which you can restore at any time.
 - **Command palette** on <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd>.
+- **Spelling from the keyboard:** with the cursor in an underlined word, press <kbd>Shift</kbd> + <kbd>F10</kbd> (or the Menu key) for suggestions, then the arrow keys and <kbd>Enter</kbd>.
 - **Light and dark** themes, one switch in the sidebar. The screenshots above are in dark mode. Here's light:
 
 <p align="center">
