@@ -508,10 +508,10 @@ impl Api {
                 if !is_export {
                     return Err("Only exported books can be copied.".into());
                 }
-                let m = std::fs::symlink_metadata(src).map_err(|e| format!("Couldn't find that file: {e}"))?;
-                if !m.is_file() {
-                    return Err("Only exported books can be copied.".into());
-                }
+                // opened now and read from this handle later, so a file swapped in meanwhile isn't copied
+                let mut file = storage::open_plain(src)
+                    .map_err(|e| format!("Couldn't find that file: {e}"))?
+                    .ok_or("Only exported books can be copied.")?;
                 let root = std::fs::canonicalize(storage::app_dir()).map_err(|e| e.to_string())?;
                 let dest = std::path::Path::new(&dest);
                 if !dest.is_absolute() {
@@ -524,7 +524,8 @@ impl Api {
                 if dest.is_dir() || dest.file_name().is_none() {
                     return Err("The destination is a folder, not a file.".into());
                 }
-                let bytes = std::fs::read(src).map_err(|e| format!("Couldn't read that file: {e}"))?;
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(|e| format!("Couldn't read that file: {e}"))?;
                 // a new file renamed into place, so a link at dest is replaced, not written through
                 storage::write_atomic(dest, &bytes).map_err(|e| format!("Couldn't save the copy: {e}"))?;
                 Ok(Value::Null)
